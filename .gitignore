@@ -9,9 +9,10 @@ __pycache__/
 .DS_Store
 
 .vscode/
-SisFall/
 
+SisFall/
 audio_data/
+HIFD/
 
 *.csv
 *.wav

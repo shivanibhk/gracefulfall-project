@@ -1,388 +1,291 @@
-#Pipeline C: IMU on MAC
-#Third pipeline when only IMU is available
-#or compute is limited
+# Pipeline C: IMU CNN + Heuristic on Mac
+# Used when audio is unavailable or degraded, while BLE IMU is healthy.
 
+import argparse
 import asyncio
+import csv
 import time
 from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
 
-import numpy as np
 import torch
-import torch.nn as nn
 from bleak import BleakClient, BleakScanner
 
+from detectors.imu_detector import predict_imu
+from imu.imu_model import FallDetectorNN
+from sensors.imu_stream import IMUBuffer
 
-class FallDetectorNN(nn.Module):
-    def __init__(self):
-        super().__init__()
+CHAR_UUID = "00002A56-0000-1000-8000-00805f9b34fb"
 
-        self.conv_layers = nn.Sequential(
-            nn.Conv1d(
-                in_channels=6,
-                out_channels=16,
-                kernel_size=3,
-                padding=1,
-            ),
-            nn.ReLU(),
-            nn.MaxPool1d(kernel_size=2),
-
-            nn.Conv1d(
-                in_channels=16,
-                out_channels=32,
-                kernel_size=3,
-                padding=1,
-            ),
-            nn.ReLU(),
-            nn.MaxPool1d(kernel_size=2),
-        )
-
-        self.fc_layers = nn.Sequential(
-            nn.Linear(32 * 25, 64),
-            nn.ReLU(),
-            nn.Dropout(0.5),
-            nn.Linear(64, 2),
-        )
-
-    def forward(self, x):
-        # Input shape:
-        # batch × samples × channels
-        x = x.transpose(1, 2)
-        x = self.conv_layers(x)
-        x = x.reshape(x.size(0), -1)
-        x = self.fc_layers(x)
-        return x
-
-
-CHAR_UUID = (
-    "00002A56-0000-1000-8000-00805f9b34fb"
-)
-
-WINDOW_SIZE = 100
+IMU_WINDOW_SAMPLES = 100
 INFERENCE_EVERY_N_SAMPLES = 5
 
-FALL_PROBABILITY_THRESHOLD = 0.80
+FALL_THRESHOLD = 0.80
 REQUIRED_HIGH_PREDICTIONS = 2
-ALERT_COOLDOWN_SECONDS = 5
+ALERT_COOLDOWN_SECONDS = 5.0
 
-IMPACT_THRESHOLD_G = 1.8
-FREE_FALL_THRESHOLD_G = 0.65
-QUIET_STD_THRESHOLD_G = 0.15
-ORIENTATION_CHANGE_DEGREES = 45.0
-
-window_buffer = deque(maxlen=WINDOW_SIZE)
-
-sample_count = 0
-first_device_timestamp = None
-last_device_timestamp = None
+# BLE network degradation thresholds
+STALE_BLE_TIMEOUT_S = 1.5
+MIN_HEALTHY_RATE_HZ = 20.0
+MAX_HEALTHY_GAP_MS = 300.0
 
 
-def parse_packet(sender, data):
-    global sample_count
-    global first_device_timestamp
-    global last_device_timestamp
+class CSVLogger:
+    def __init__(self, path, fieldnames):
+        self.file = Path(path).open("w", newline="")
+        self.writer = csv.DictWriter(self.file, fieldnames=fieldnames)
+        self.writer.writeheader()
 
-    try:
-        decoded = data.decode("utf-8").strip()
-        parts = decoded.split(",")
+    def write(self, row):
+        self.writer.writerow(row)
+        self.file.flush()
 
-        # timestamp, ax, ay, az, gx, gy, gz
-        if len(parts) != 7:
-            print(f"Ignoring packet with {len(parts)} fields:")
-            print(decoded)
-            return
+    def close(self):
+        self.file.close()
 
-        device_timestamp = int(parts[0])
 
-        features = [
-            float(value)
-            for value in parts[1:]
-        ]
+class IMUAlertPolicy:
+    def __init__(self):
+        self.high_prediction_count = 0
+        self.last_alert_time = -float("inf")
 
-        if first_device_timestamp is None:
-            first_device_timestamp = device_timestamp
+    def update(self, fall_probability, fall_signature):
+        if fall_probability >= FALL_THRESHOLD and fall_signature:
+            self.high_prediction_count += 1
+        else:
+            self.high_prediction_count = 0
 
-        last_device_timestamp = device_timestamp
+        now = time.monotonic()
+        cooldown_complete = (now - self.last_alert_time) >= ALERT_COOLDOWN_SECONDS
+        alert = (
+            self.high_prediction_count >= REQUIRED_HIGH_PREDICTIONS
+            and cooldown_complete
+        )
+        if alert:
+            self.last_alert_time = now
+            self.high_prediction_count = 0
+        return alert
 
-        window_buffer.append(features)
-        sample_count += 1
 
-    except (UnicodeDecodeError, ValueError) as error:
-        print(f"Ignoring malformed packet: {error}")
+class BLEHealthMonitor:
+    """Tracks live BLE staleness, sliding-window rate, and packet timestamp gaps."""
+
+    def __init__(self, window_len=50):
+        self.recent_device_ts = deque(maxlen=window_len)
+        self.recent_gaps_ms = deque(maxlen=window_len)
+        self.last_packet_monotonic = None
+        self.disconnected = False
+
+    def on_packet(self, device_timestamp_ms):
+        now = time.monotonic()
+        self.last_packet_monotonic = now
+        if self.recent_device_ts:
+            gap = device_timestamp_ms - self.recent_device_ts[-1]
+            if gap >= 0:
+                self.recent_gaps_ms.append(gap)
+        self.recent_device_ts.append(device_timestamp_ms)
+
+    def on_disconnect(self, _client):
+        self.disconnected = True
+
+    def recent_rate_hz(self):
+        if len(self.recent_device_ts) < 2:
+            return 0.0
+        dt_ms = self.recent_device_ts[-1] - self.recent_device_ts[0]
+        if dt_ms <= 0:
+            return 0.0
+        return (len(self.recent_device_ts) - 1) / (dt_ms / 1000.0)
+
+    def max_recent_gap_ms(self):
+        return max(self.recent_gaps_ms) if self.recent_gaps_ms else 0.0
+
+    def status(self):
+        if self.disconnected:
+            return "disconnected"
+        if self.last_packet_monotonic is None:
+            return "waiting"
+        if (time.monotonic() - self.last_packet_monotonic) > STALE_BLE_TIMEOUT_S:
+            return "stale"
+        rate = self.recent_rate_hz()
+        max_gap = self.max_recent_gap_ms()
+        if (len(self.recent_device_ts) >= 10 and rate < MIN_HEALTHY_RATE_HZ) or (
+            max_gap > MAX_HEALTHY_GAP_MS
+        ):
+            return "lagged"
+        return "nominal"
+
+
+def load_imu_model(path):
+    model = FallDetectorNN()
+    checkpoint = torch.load(path, map_location="cpu")
+    if isinstance(checkpoint, dict) and "model_state" in checkpoint:
+        checkpoint = checkpoint["model_state"]
+    model.load_state_dict(checkpoint)
+    model.eval()
+    return model
 
 
 async def find_nano():
     print("Scanning for NanoBLE...")
-
-    discovered = await BleakScanner.discover(
-        timeout=15,
-        return_adv=True,
-    )
-
-    for address, result in discovered.items():
-        device, advertisement = result
-
-        device_name = device.name
-        local_name = advertisement.local_name
-
-        if (
-            device_name == "NanoBLE"
-            or local_name == "NanoBLE"
-        ):
+    discovered = await BleakScanner.discover(timeout=15, return_adv=True)
+    for _, (device, adv) in discovered.items():
+        if (device.name or "") == "NanoBLE" or (adv.local_name or "") == "NanoBLE":
             return device
-
     return None
 
-def fall_motion_signature(window):
-    """
-    Check whether the IMU window contains a plausible
-    fall-like physical pattern.
 
-    window columns:
-    ax, ay, az, gx, gy, gz
-    """
+async def run_pipeline(duration, model_path, output_path, imu_log_path=None):
+    print("Loading IMU model...")
+    imu_model = load_imu_model(model_path)
 
-    acceleration = window[:, :3]
-
-    acceleration_magnitude = np.linalg.norm(
-        acceleration,
-        axis=1,
+    inf_logger = CSVLogger(
+        output_path,
+        [
+            "host_timestamp",
+            "pipeline",
+            "inference_number",
+            "ble_status",
+            "recent_rate_hz",
+            "max_gap_ms",
+            "adl_probability",
+            "fall_probability",
+            "fall_signature",
+            "inference_ms",
+            "decision",
+            "alert",
+        ],
     )
-
-    # Look for a low-acceleration interval.
-    free_fall_detected = (
-        acceleration_magnitude.min()
-        <= FREE_FALL_THRESHOLD_G
-    )
-
-    # Look for an impact spike.
-    impact_detected = (
-        acceleration_magnitude.max()
-        >= IMPACT_THRESHOLD_G
-    )
-
-    # Check whether motion becomes quiet near the
-    # end of the window.
-    post_event_values = (
-        acceleration_magnitude[-20:]
-    )
-
-    post_event_quiet = (
-        post_event_values.std()
-        <= QUIET_STD_THRESHOLD_G
-    )
-
-    # Estimate orientation change using the
-    # average gravity direction before and after.
-    before = acceleration[:20].mean(axis=0)
-    after = acceleration[-20:].mean(axis=0)
-
-    before_norm = np.linalg.norm(before)
-    after_norm = np.linalg.norm(after)
-
-    if before_norm > 0 and after_norm > 0:
-        cosine = np.dot(before, after) / (
-            before_norm * after_norm
+    imu_logger = (
+        CSVLogger(
+            imu_log_path,
+            ["host_timestamp", "device_timestamp_ms", "ax", "ay", "az", "gx", "gy", "gz"],
         )
-
-        cosine = np.clip(cosine, -1.0, 1.0)
-
-        orientation_change = np.degrees(
-            np.arccos(cosine)
-        )
-    else:
-        orientation_change = 0.0
-
-    orientation_changed = (
-        orientation_change
-        >= ORIENTATION_CHANGE_DEGREES
+        if imu_log_path
+        else None
     )
 
-    # Strict condition:
-    # a free-fall-like interval followed by impact
-    strict_fall = (
-        free_fall_detected
-        and impact_detected
-    )
+    health = BLEHealthMonitor()
+    alert_policy = IMUAlertPolicy()
 
-    # More permissive condition for soft falls:
-    # impact + orientation change + reduced movement
-    soft_fall = (
-        impact_detected
-        and orientation_changed
-        and post_event_quiet
-    )
+    def on_sample(row):
+        health.on_packet(row["device_timestamp_ms"])
+        if imu_logger is not None:
+            imu_logger.write(
+                {"host_timestamp": datetime.now(timezone.utc).isoformat(), **row}
+            )
 
-    return {
-        "fall_signature": strict_fall or soft_fall,
-        "free_fall": free_fall_detected,
-        "impact": impact_detected,
-        "orientation_change": orientation_change,
-        "post_event_quiet": post_event_quiet,
-        "accel_min": acceleration_magnitude.min(),
-        "accel_max": acceleration_magnitude.max(),
-    }
-
-async def main():
-    print("Loading model weights...")
-
-    model = FallDetectorNN()
-
-    model.load_state_dict(
-        torch.load(
-            "imu/sisfall_heavy_model.pth",
-            map_location="cpu",
-        )
-    )
-
-    model.eval()
+    imu_buffer = IMUBuffer(window_size=IMU_WINDOW_SAMPLES, sample_logger=on_sample)
 
     nano = await find_nano()
-
     if nano is None:
-        print("Could not find the Arduino.")
+        print("Could not find NanoBLE.")
+        inf_logger.close()
+        if imu_logger:
+            imu_logger.close()
         return
 
-    print(
-        f"Found NanoBLE at {nano.address}. "
-        "Connecting..."
-    )
-
-    high_prediction_count = 0
-    last_alert_time = -float("inf")
     last_inference_sample = 0
-    inference_count = 0
+    inference_number = 0
 
-    async with BleakClient(nano.address) as client:
-        print(
-            "Connected! Starting live inference.\n"
-        )
+    try:
+        async with BleakClient(
+            nano.address, disconnected_callback=health.on_disconnect
+        ) as client:
+            print(f"Connected to NanoBLE ({nano.address}). Starting Pipeline C...")
+            await client.start_notify(CHAR_UUID, imu_buffer.parse_packet)
+            session_start = time.monotonic()
 
-        await client.start_notify(
-            CHAR_UUID,
-            parse_packet,
-        )
+            try:
+                while (time.monotonic() - session_start) < duration:
+                    await asyncio.sleep(0.05)
 
-        try:
-            while True:
-                await asyncio.sleep(0.1)
+                    ble_status = health.status()
+                    if ble_status in ("disconnected", "stale"):
+                        print(
+                            f"\r[DEGRADED] BLE {ble_status} — pausing CNN inference "
+                            "(fallback to Pipeline F/D).",
+                            end="",
+                            flush=True,
+                        )
+                        if ble_status == "disconnected":
+                            break
+                        continue
 
-                if len(window_buffer) < WINDOW_SIZE:
+                    if not imu_buffer.ready():
+                        continue
+
+                    curr_count = imu_buffer.stats.sample_count
+                    if (curr_count - last_inference_sample) < INFERENCE_EVERY_N_SAMPLES:
+                        continue
+
+                    last_inference_sample = curr_count
+                    inference_number += 1
+                    window = imu_buffer.snapshot()
+
+                    t0 = time.perf_counter()
+                    result = predict_imu(model=imu_model, window=window)
+                    inf_ms = (time.perf_counter() - t0) * 1000.0
+
+                    fall_prob = result["fall_probability"]
+                    adl_prob = result.get("adl_probability", 1.0 - fall_prob)
+                    motion = result["motion"]
+                    sig = motion["fall_signature"]
+                    decision = "fall" if (fall_prob >= FALL_THRESHOLD and sig) else "normal"
+                    alert = alert_policy.update(fall_prob, sig)
+
+                    rate = health.recent_rate_hz()
+                    max_gap = health.max_recent_gap_ms()
+
                     print(
-                        f"Collecting samples: "
-                        f"{len(window_buffer)}/{WINDOW_SIZE}"
-                    )
-                    continue
-
-                if (
-                    sample_count - last_inference_sample
-                    < INFERENCE_EVERY_N_SAMPLES
-                ):
-                    continue
-
-                last_inference_sample = sample_count
-                inference_count += 1
-
-                window = np.asarray(
-                    list(window_buffer),
-                    dtype=np.float32,
-                )
-
-                input_tensor = torch.tensor(
-                    window[None, :, :],
-                    dtype=torch.float32,
-                )
-
-                with torch.no_grad():
-                    logits = model(input_tensor)
-                    probabilities = torch.softmax(
-                        logits,
-                        dim=1,
+                        f"\rInf {inference_number:04d} | BLE={ble_status} "
+                        f"({rate:.1f}Hz, gap={max_gap:.0f}ms) | "
+                        f"P(FALL)={fall_prob:.3f} | sig={sig} | {inf_ms:.1f}ms",
+                        end="",
+                        flush=True,
                     )
 
-                adl_probability = (
-                    probabilities[0, 0].item()
-                )
-
-                fall_probability = (
-                    probabilities[0, 1].item()
-                )
-                motion = fall_motion_signature(window)
-                acceleration = window[:, :3]
-                gyroscope = window[:, 3:]
-
-                acceleration_magnitude = np.linalg.norm(
-                    acceleration,
-                    axis=1,
-                )
-
-                gyroscope_magnitude = np.linalg.norm(
-                    gyroscope,
-                    axis=1,
-                )
-
-                if (
-                    first_device_timestamp is not None
-                    and last_device_timestamp is not None
-                    and last_device_timestamp
-                    > first_device_timestamp
-                ):
-                    elapsed_seconds = (
-                        last_device_timestamp
-                        - first_device_timestamp
-                    ) / 1000.0
-
-                    measured_rate = (
-                        sample_count / elapsed_seconds
-                    )
-                else:
-                    measured_rate = 0.0
-
-                print(
-                    f"Inference {inference_count:04d} | "
-                    f"P(ADL)={adl_probability:.3f} | "
-                    f"P(FALL)={fall_probability:.3f} | "
-                    f"rate={measured_rate:.1f} Hz | "
-                    f"a_min={motion['accel_min']:.3f} | "
-                    f"a_max={motion['accel_max']:.3f} | "
-                    f"orientation="
-                    f"{motion['orientation_change']:.1f}° | "
-                    f"signature="
-                    f"{motion['fall_signature']}"
-                )
-
-                if (
-                    fall_probability
-                    >= FALL_PROBABILITY_THRESHOLD
-                    and motion["fall_signature"]
-                ):
-                    high_prediction_count += 1
-                else:
-                    high_prediction_count = 0
-
-                current_time = time.monotonic()
-
-                if (
-                    high_prediction_count
-                    >= REQUIRED_HIGH_PREDICTIONS
-                    and current_time - last_alert_time
-                    >= ALERT_COOLDOWN_SECONDS
-                ):
-                    print(
-                        "\n*** FALL DETECTED ***\n"
+                    inf_logger.write(
+                        {
+                            "host_timestamp": datetime.now(timezone.utc).isoformat(),
+                            "pipeline": "C_imu_cnn_mac",
+                            "inference_number": inference_number,
+                            "ble_status": ble_status,
+                            "recent_rate_hz": rate,
+                            "max_gap_ms": max_gap,
+                            "adl_probability": adl_prob,
+                            "fall_probability": fall_prob,
+                            "fall_signature": sig,
+                            "inference_ms": inf_ms,
+                            "decision": decision,
+                            "alert": alert,
+                        }
                     )
 
-                    last_alert_time = current_time
-                    high_prediction_count = 0
+                    if alert:
+                        print("\n\n*** FALL DETECTED BY PIPELINE C ***\n")
+            finally:
+                if client.is_connected:
+                    await client.stop_notify(CHAR_UUID)
+    finally:
+        inf_logger.close()
+        if imu_logger:
+            imu_logger.close()
 
-        except KeyboardInterrupt:
-            print("\nStopping pipeline.")
 
-        finally:
-            await client.stop_notify(CHAR_UUID)
+def main():
+    parser = argparse.ArgumentParser(description="Run IMU-only CNN Pipeline C.")
+    parser.add_argument("--duration", type=float, default=30.0)
+    parser.add_argument("--model", default="imu/sisfall_heavy_model.pth")
+    parser.add_argument("--output", default="pipeline_c_live.csv")
+    parser.add_argument(
+        "--imu-log",
+        default=None,
+        help="Optional CSV path to log raw IMU packets for offline replay.",
+    )
+    args = parser.parse_args()
+    asyncio.run(run_pipeline(args.duration, args.model, args.output, args.imu_log))
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        print("\nPipeline stopped.")
+    main()

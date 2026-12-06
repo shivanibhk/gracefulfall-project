@@ -26,11 +26,12 @@ def percentile(values, p):
     return ordered[f] * (c - k) + ordered[c] * (k - f)
 
 
-def collect_prefixes(patterns):
+def collect_prefixes(patterns, search_dir="results"):
+    base = Path(search_dir) if Path(search_dir).exists() else Path(".")
     prefixes = set()
     for pat in patterns:
-        for path in Path(".").glob(f"{pat}_inference.csv"):
-            prefixes.add(path.name.removesuffix("_inference.csv"))
+        for path in base.glob(f"{pat}_inference.csv"):
+            prefixes.add(str(path).removesuffix("_inference.csv"))
     return sorted(prefixes)
 
 

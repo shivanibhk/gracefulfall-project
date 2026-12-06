@@ -1,10 +1,11 @@
-#Pipeline B: IMU + audio on MAC
-#Second pipeline when PPG not available or 
-#limited compute so PPG is dropped.
-
+# Pipeline B: IMU + audio on MAC
+# Second pipeline when PPG not available or
+# limited compute so PPG is dropped.
+#
 # The controller can dynamically select:
 # B: IMU + audio
 # C: IMU only
+# E: IMU threshold fallback (degraded BLE rate)
 # F: audio only
 
 import argparse
@@ -29,6 +30,7 @@ from detectors.fusion_detector import (
     fuse_predictions,
 )
 from detectors.imu_detector import (
+    fall_motion_signature,
     predict_imu,
 )
 from fault_injection import (
@@ -59,6 +61,11 @@ IMU_WINDOW_SAMPLES = int(
     IMU_TARGET_RATE
     * IMU_WINDOW_SECONDS
 )
+
+# Minimum IMU rate to still consider the IMU stream alive for
+# Pipeline E (threshold fallback). Between 5 Hz and 30 Hz, the
+# controller degrades from B/C to E; below 5 Hz it falls back to F.
+MIN_DEGRADED_IMU_RATE_HZ = 5.0
 
 # The current SisFall model was trained with:
 # 100 samples x 6 IMU channels.
@@ -180,6 +187,10 @@ class AlertPolicy:
             high model probability
             AND IMU motion signature
 
+        For Pipeline E:
+
+            IMU motion signature (decision_probability is 1.0 or 0.0)
+
         For Pipeline F:
 
             high audio probability
@@ -269,7 +280,6 @@ async def find_nano():
             return device
 
     return None
-
 
 
 def format_empty(result, key):
@@ -403,7 +413,7 @@ async def run_pipeline(
                 ):
                     await asyncio.sleep(0.05)
 
-                    #Measure current sensor health
+                    # Measure current sensor health
                     audio_stats = (
                         audio_stream.stats()
                     )
@@ -428,7 +438,8 @@ async def run_pipeline(
                     health = SensorHealth(
                         imu_available=(
                             imu_enabled
-                            and imu_rate >= 30.0
+                            and imu_rate
+                            >= MIN_DEGRADED_IMU_RATE_HZ
                         ),
                         audio_available=(
                             audio_enabled
@@ -443,7 +454,7 @@ async def run_pipeline(
                         nano_model_available=False,
                     )
 
-                    #controller picks B, C, F
+                    # Controller picks B, C, E, F, or UNAVAILABLE
                     controller_result = (
                         controller.update(
                             health
@@ -464,7 +475,7 @@ async def run_pipeline(
                             f"{controller_result['reason']}"
                         )
 
-                    #Only check sensors required by pipeline
+                    # Only check sensors required by pipeline
                     imu_ready = (
                         imu_buffer.ready()
                     )
@@ -485,7 +496,7 @@ async def run_pipeline(
 
                     elif (
                         selected_pipeline
-                        == "C"
+                        in ("C", "E")
                     ):
                         if not imu_ready:
                             continue
@@ -529,7 +540,6 @@ async def run_pipeline(
                     fusion_result = None
                     motion = None
 
-                    
                     if (
                         selected_pipeline
                         == "B"
@@ -588,7 +598,6 @@ async def run_pipeline(
                             "motion"
                         ]
 
-
                     elif (
                         selected_pipeline
                         == "C"
@@ -598,7 +607,7 @@ async def run_pipeline(
                         )
                         if imu_window_3s is None:
                             continue
-                        
+
                         imu_window_2s = (
                             imu_window_3s[
                                 -IMU_MODEL_SAMPLES:
@@ -624,6 +633,41 @@ async def run_pipeline(
                         motion = imu_result[
                             "motion"
                         ]
+
+                    elif (
+                        selected_pipeline
+                        == "E"
+                    ):
+                        imu_window_3s = (
+                            imu_buffer.snapshot()
+                        )
+                        if imu_window_3s is None:
+                            continue
+
+                        imu_window_2s = (
+                            imu_window_3s[
+                                -IMU_MODEL_SAMPLES:
+                            ]
+                        )
+                        motion = (
+                            fall_motion_signature(
+                                imu_window_2s
+                            )
+                        )
+
+                        sig = bool(
+                            motion[
+                                "fall_signature"
+                            ]
+                        )
+                        decision_probability = (
+                            1.0 if sig else 0.0
+                        )
+                        decision = (
+                            "fall"
+                            if sig
+                            else "normal"
+                        )
 
                     elif (
                         selected_pipeline
@@ -664,7 +708,7 @@ async def run_pipeline(
                         motion=motion,
                     )
 
-                    #print live result
+                    # Print live result
                     imu_probability = (
                         ""
                         if imu_result is None
@@ -722,7 +766,7 @@ async def run_pipeline(
                         flush=True,
                     )
 
-                    #CSV logging
+                    # CSV logging
                     inference_logger.write({
                         "host_timestamp": datetime.now(
                             timezone.utc

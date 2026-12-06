@@ -137,7 +137,8 @@ async def run_pipeline(port, duration, model_path, output_path, window_seconds):
         print(
             f"Starting audio-only stream with a {window_seconds:.1f}-second window..."
         )
-        audio_stream.start()
+        audio_stream.open()
+        audio_stream.start_streaming()
 
         session_start = time.monotonic()
         next_inference_time = session_start

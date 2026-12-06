@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GracefulFall — ECE M202A Group 06 Final Report</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-dark: #1d4ed8;
+      --border: #e2e8f0;
+      --tag-bg: #eff6ff;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #fff;
+      padding: 3.5rem 1.5rem 3rem;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 1.25rem;
+    }
+    .badge {
+      display: inline-block;
+      background: rgba(255,255,255,0.16);
+      color: #e0f2fe;
+      padding: 0.25rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      margin-bottom: 0.9rem;
+    }
+    header h1 {
+      margin: 0 0 0.6rem;
+      font-size: clamp(2rem, 4vw, 2.75rem);
+      line-height: 1.15;
+    }
+    header p.subtitle {
+      margin: 0 0 1.2rem;
+      font-size: 1.12rem;
+      color: #cbd5e1;
+      max-width: 760px;
+    }
+    .meta {
+      font-size: 0.95rem;
+      color: #e2e8f0;
+      margin-bottom: 1.5rem;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    .btn {
+      display: inline-block;
+      padding: 0.6rem 1.1rem;
+      border-radius: 8px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.92rem;
+      transition: background 0.15s ease;
+    }
+    .btn-primary { background: #3b82f6; color: #fff; }
+    .btn-primary:hover { background: #2563eb; }
+    .btn-outline { background: rgba(255,255,255,0.1); color: #fff; border: 1px solid rgba(255,255,255,0.3); }
+    .btn-outline:hover { background: rgba(255,255,255,0.2); }
+
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: rgba(255,255,255,0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    nav .container {
+      display: flex;
+      gap: 1.25rem;
+      overflow-x: auto;
+      padding: 0.75rem 1.25rem;
+    }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    nav a:hover { color: var(--accent); }
+
+    main { padding: 2.25rem 0 4rem; }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.85rem 2rem;
+      margin-bottom: 1.5rem;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    h2 {
+      margin-top: 0;
+      font-size: 1.45rem;
+      color: #0f172a;
+      border-bottom: 2px solid #eff6ff;
+      padding-bottom: 0.45rem;
+    }
+    h3 {
+      margin-top: 1.4rem;
+      font-size: 1.08rem;
+      color: #1e293b;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 1rem;
+      margin: 1.25rem 0 0.5rem;
+    }
+    .kpi {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.1rem;
+    }
+    .kpi .val {
+      font-size: 1.65rem;
+      font-weight: 800;
+      color: var(--accent-dark);
+      line-height: 1.2;
+    }
+    .kpi .label {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1rem 0;
+      font-size: 0.92rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 700;
+      color: #1e293b;
+    }
+    .pill {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+    .pill-ok { background: var(--ok-bg); color: var(--ok); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn); }
+
+    .arch-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 1.25rem 1.4rem;
+      border-radius: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.85rem;
+      overflow-x: auto;
+      line-height: 1.5;
+    }
+
+    .bar-chart { margin: 1.2rem 0; }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 150px 1fr 85px;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 0.65rem;
+      font-size: 0.9rem;
+    }
+    .bar-track {
+      background: #e2e8f0;
+      border-radius: 6px;
+      height: 22px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #2563eb, #3b82f6);
+      border-radius: 6px;
+    }
+    .bar-fill.fast { background: linear-gradient(90deg, #059669, #10b981); }
+    .bar-fill.mid { background: linear-gradient(90deg, #0284c7, #38bdf8); }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1.25rem;
+    }
+    .card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.1rem 1.25rem;
+    }
+    .card h3 { margin-top: 0; }
+    .note {
+      background: #eff6ff;
+      border-left: 4px solid var(--accent);
+      padding: 0.85rem 1rem;
+      border-radius: 0 8px 8px 0;
+      font-size: 0.92rem;
+      margin: 1rem 0;
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+      padding: 1.5rem 1rem 2.5rem;
+    }
+    footer a { color: var(--accent); }
+    @media (max-width: 640px) {
+      section { padding: 1.35rem 1.15rem; }
+      .bar-row { grid-template-columns: 110px 1fr 70px; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="container">
+    <div class="badge">UCLA ECE M202A &middot; Group 06 &middot; Final Web Report</div>
+    <h1>GracefulFall</h1>
+    <p class="subtitle">
+      Adaptive Wearable Fall Detection Under Sensor, Wireless, and Compute Degradation
+    </p>
+    <div class="meta">
+      <strong>Team:</strong> Shivani Hukkeri &amp; Gul Nayab &nbsp;&middot;&nbsp;
+      <strong>Platform:</strong> Arduino Nano 33 BLE Sense Rev2 + Mac Host
+    </div>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/shivanibhk/gracefulfall-project">GitHub Repository</a>
+      <a class="btn btn-outline" href="https://github.com/shivanibhk/gracefulfall-project/blob/main/REPRODUCING.md">Reproduction Guide</a>
+      <a class="btn btn-outline" href="#slides">Presentation Slides</a>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="container">
+    <a href="#summary">Summary</a>
+    <a href="#motivation">Motivation</a>
+    <a href="#architecture">Architecture</a>
+    <a href="#evaluation">Evaluation</a>
+    <a href="#results">Results</a>
+    <a href="#limitations">Limitations</a>
+    <a href="#contributions">Contributions</a>
+    <a href="#slides">Slides &amp; References</a>
+  </div>
+</nav>
+
+<main class="container">
+
+  <section id="summary">
+    <h2>1. Plain-Language Summary</h2>
+    <p>
+      Most wearable fall-detection systems rely on a single fixed sensing pipeline: if the microphone disconnects,
+      Bluetooth lags, or a companion device drops out, detection stops completely. <strong>GracefulFall</strong> solves
+      this by continuously monitoring live IMU and audio stream health and dynamically switching across a hierarchy of
+      fall-detection pipelines—from multimodal neural fusion down to rate-invariant threshold heuristics, audio-only
+      inference, and an exported on-device microcontroller model.
+    </p>
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="val">~20&times;</div>
+        <div class="label">Compute reduction from Pipeline B (9.59 ms) to E (0.47 ms)</div>
+      </div>
+      <div class="kpi">
+        <div class="val">194 ms</div>
+        <div class="label">Fastest live degradation switch (B &rarr; C on audio loss)</div>
+      </div>
+      <div class="kpi">
+        <div class="val">1.36 s</div>
+        <div class="label">Median end-to-end fall latency (impact peak &rarr; alert)</div>
+      </div>
+      <div class="kpi">
+        <div class="val">4 / 4</div>
+        <div class="label">Fault-injection hierarchy scenarios passed offline</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="motivation">
+    <h2>2. Problem, Motivation &amp; Prior Work</h2>
+    <p>
+      Falls are a leading cause of severe injury among older adults. Prior wearable fall-detection work—including
+      benchmark datasets such as <strong>SisFall</strong> (Sucerquia et al., 2017) and multimodal IMU+audio classifiers—demonstrates
+      strong accuracy under ideal laboratory conditions, but typically assumes uninterrupted sensor rates and constant
+      host connectivity.
+    </p>
+    <p>
+      In embedded cyber-physical systems, real-world faults are the norm: BLE links suffer bursty packet drops,
+      microphones stall or saturate, and edge hosts experience transient resource limits. Our contribution is a
+      <strong>health-aware runtime adaptation layer</strong> that measures windowed sensor rates in real time and
+      transitions seamlessly across heterogeneous neural and heuristic pipelines, preserving fall detection with
+      bounded switching delay rather than failing silently.
+    </p>
+  </section>
+
+  <section id="architecture">
+    <h2>3. System Architecture &amp; Pipeline Hierarchy</h2>
+    <p>
+      An <strong>Arduino Nano 33 BLE Sense Rev2</strong> streams 3-axis accelerometer data over BLE (~35–40 Hz) and
+      PDM microphone audio over USB (~9–15 kHz) to a Mac host. A sliding-window <code>RollingRateTracker</code>
+      (1.5 s window) monitors stream health and routes each 3-second detection window to the highest-capability
+      feasible pipeline.
+    </p>
+
+    <div class="arch-box">
+Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_b.py)
+┌─────────────────────────────┐   BLE (~37 Hz)    ┌─────────────────────────────────────────┐
+│ BMI270 IMU ─────────────────┼──────────────────►│ BLEHealthMonitor + RollingRateTracker   │
+│ PDM Mic    ─────────────────┼── USB (~9.5 kHz)─►│ AudioHealthMonitor                      │
+│ On-Device Fallback (Pipe D) │                   │   └──► Runtime Controller (B/C/E/F)     │
+│  arduino/tiny_model.h       │                   │          ├── B: IMU+Audio Fusion CNN    │
+└─────────────────────────────┘                   │          ├── C: IMU-Only 1D CNN         │
+                                                  │          ├── E: Rate-Invariant Heur.    │
+                                                  │          └── F: Audio-Only CNN          │
+                                                  └─────────────────────────────────────────┘
+    </div>
+
+    <h3>Tiered Pipeline Definitions</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Tier</th>
+          <th>Sensors</th>
+          <th>Execution</th>
+          <th>Algorithm / Gate</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>A (<code>full_mac</code>)</strong></td>
+          <td>IMU + Audio + PPG</td>
+          <td>Mac</td>
+          <td>Multimodal fusion + cardiac context</td>
+          <td><span class="pill pill-warn">Planned</span></td>
+        </tr>
+        <tr>
+          <td><strong>B (<code>imu_audio_mac</code>)</strong></td>
+          <td>IMU + Audio</td>
+          <td>Mac</td>
+          <td>Late-fusion CNN (0.7 IMU / 0.3 Audio) + motion-signature gate</td>
+          <td><span class="pill pill-ok">Hardware-Tested</span></td>
+        </tr>
+        <tr>
+          <td><strong>C (<code>imu_mac</code>)</strong></td>
+          <td>IMU</td>
+          <td>Mac</td>
+          <td>1D CNN (<code>sisfall_heavy_model.pth</code>) + impact gate</td>
+          <td><span class="pill pill-ok">Hardware-Tested</span></td>
+        </tr>
+        <tr>
+          <td><strong>D (<code>local_imu</code>)</strong></td>
+          <td>IMU</td>
+          <td>Nano 33 BLE</td>
+          <td>Exported Tiny MLP (<code>arduino/tiny_model.h</code>, 71.7% SisFall val acc)</td>
+          <td><span class="pill pill-ok">Exported &amp; Offline-Tested</span></td>
+        </tr>
+        <tr>
+          <td><strong>E (<code>imu_threshold</code>)</strong></td>
+          <td>IMU (lagged)</td>
+          <td>Mac / Nano</td>
+          <td>Rate-invariant <code>fall_motion_signature()</code> heuristic</td>
+          <td><span class="pill pill-ok">Hardware-Tested</span></td>
+        </tr>
+        <tr>
+          <td><strong>F (<code>audio_mac</code>)</strong></td>
+          <td>Audio</td>
+          <td>Mac</td>
+          <td>Audio CNN (<code>audio_model.pth</code>)</td>
+          <td><span class="pill pill-ok">Hardware-Tested</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="note">
+      <strong>Key Design Insight — Motion-Signature Gating &amp; Staged Switching:</strong>
+      Pipelines <code>B</code> and <code>C</code> pair neural probabilities with a physical impact check
+      (<code>impact=True</code>), preventing high-confidence false alerts when no impact occurs. Because
+      <code>RollingRateTracker</code> averages over 1.5 s, a complete IMU disconnect degrades smoothly
+      (<code>B &rarr; E &rarr; F</code>) with zero blind gaps during transient BLE dropouts.
+    </div>
+  </section>
+
+  <section id="evaluation">
+    <h2>4. Evaluation Setup &amp; Experimental Conditions</h2>
+    <p>
+      We evaluated GracefulFall across <strong>9 live hardware runs</strong> (<code>results/eval_switch_*</code> and
+      <code>results/phase3_*</code>) on an Apple Silicon MacBook Pro connected to the Nano 33 BLE Sense Rev2, plus
+      an offline fault-injection verification suite (<code>tools/test_fault_injection.py</code>).
+    </p>
+    <ul>
+      <li><strong>Mid-run timed fault injection (40 s trials, fault active 12–26 s):</strong>
+        (1) <code>--disable-audio</code> (<code>B &rarr; C &rarr; B</code>),
+        (2) <code>--imu-drop-every 3</code> simulating 33% BLE packet loss (<code>B &rarr; E &rarr; B</code>), and
+        (3) <code>--disable-imu</code> simulating complete BLE outage (<code>B &rarr; E &rarr; F &rarr; E &rarr; B</code>).
+      </li>
+      <li><strong>Metrics logged per window:</strong> inference latency (ms), fault-start to pipeline-switch delay (ms),
+        fault-end to recovery delay (ms), live IMU/audio sample rates (Hz), and end-to-end fall latency from
+        accelerometer impact peak (&ge;1.8 g) to alert emission.</li>
+    </ul>
+  </section>
+
+  <section id="results">
+    <h2>5. Main Results</h2>
+
+    <h3>A. Steady-State Inference Latency by Pipeline</h3>
+    <p>
+      Audio feature extraction and CNN inference dominate host compute (~90% of Pipeline <code>B</code>). Degrading
+      from <code>B</code> to <code>C</code> reduces median inference time by <strong>6.6&times;</strong>, and degrading
+      to <code>E</code> reduces it by <strong>20.4&times;</strong>.
+    </p>
+
+    <div class="bar-chart">
+      <div class="bar-row">
+        <div><strong>Pipeline B</strong> (Fusion)</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 96%;"></div></div>
+        <div><strong>9.59 ms</strong></div>
+      </div>
+      <div class="bar-row">
+        <div><strong>Pipeline F</strong> (Audio)</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 90%;"></div></div>
+        <div><strong>8.97 ms</strong></div>
+      </div>
+      <div class="bar-row">
+        <div><strong>Pipeline C</strong> (IMU CNN)</div>
+        <div class="bar-track"><div class="bar-fill mid" style="width: 15%;"></div></div>
+        <div><strong>1.46 ms</strong></div>
+      </div>
+      <div class="bar-row">
+        <div><strong>Pipeline E</strong> (Threshold)</div>
+        <div class="bar-track"><div class="bar-fill fast" style="width: 5%;"></div></div>
+        <div><strong>0.47 ms</strong></div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Pipeline</th>
+          <th>Windows (N)</th>
+          <th>Median (ms)</th>
+          <th>Min (ms)</th>
+          <th>P95 (ms)</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>B</strong> (IMU + Audio CNN)</td>
+          <td>21</td>
+          <td><strong>9.59</strong></td>
+          <td>5.71</td>
+          <td>696.48*</td>
+          <td>*One-time ~700 ms cold start on Window 1; steady-state ~9.6 ms</td>
+        </tr>
+        <tr>
+          <td><strong>C</strong> (IMU-only CNN)</td>
+          <td>5</td>
+          <td><strong>1.46</strong></td>
+          <td>1.15</td>
+          <td>1.53</td>
+          <td>6.6&times; faster than B</td>
+        </tr>
+        <tr>
+          <td><strong>E</strong> (Threshold Fallback)</td>
+          <td>5</td>
+          <td><strong>0.47</strong></td>
+          <td>0.37</td>
+          <td>0.53</td>
+          <td>20.4&times; faster than B; zero ML dependencies</td>
+        </tr>
+        <tr>
+          <td><strong>F</strong> (Audio-only CNN)</td>
+          <td>5</td>
+          <td><strong>8.97</strong></td>
+          <td>7.54</td>
+          <td>10.23</td>
+          <td>Confirms audio branch accounts for ~90% of B's compute</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>B. Mid-Run Fault Degradation &amp; Recovery Switching Delays</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Experiment</th>
+          <th>Injected Fault (12&ndash;26 s)</th>
+          <th>Degradation Switch</th>
+          <th>Recovery Switch</th>
+          <th>Falls Detected</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>eval_switch_b_to_c</code></td>
+          <td>Audio disabled</td>
+          <td><code>B &rarr; C</code>: <strong>193.9 ms</strong></td>
+          <td><code>C &rarr; B</code>: <strong>1270.1 ms</strong></td>
+          <td>2 / 2 (1 by B, 1 by C)</td>
+        </tr>
+        <tr>
+          <td><code>eval_switch_b_to_e</code></td>
+          <td>33% BLE packet drop</td>
+          <td><code>B &rarr; E</code>: <strong>965.4 ms</strong></td>
+          <td><code>E &rarr; B</code>: <strong>707.1 ms</strong></td>
+          <td>2 / 2 (both by B pre/post fault)</td>
+        </tr>
+        <tr>
+          <td><code>eval_switch_b_to_f</code></td>
+          <td>IMU disabled</td>
+          <td><code>B &rarr; E</code>: <strong>370.5 ms</strong><br><code>E &rarr; F</code>: <strong>1337.9 ms</strong></td>
+          <td><code>F &rarr; E</code>: <strong>211.1 ms</strong><br><code>E &rarr; B</code>: <strong>1280.5 ms</strong></td>
+          <td>3 true falls + 1 FP in F</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>C. End-to-End Fall Detection Latency (Impact Peak &rarr; Alert)</h3>
+    <p>
+      Across <strong>N = 9</strong> IMU-backed fall alerts spanning Pipelines <code>B</code>, <code>C</code>, and
+      <code>E</code> (peak accelerations 1.92&ndash;6.60 g), end-to-end detection latency averaged
+      <strong>1.385 s</strong> (median <strong>1.362 s</strong>, min <strong>0.106 s</strong>, max
+      <strong>2.887 s</strong>). Because inference takes &lt;10 ms, end-to-end responsiveness is dominated almost
+      entirely by where the physical impact falls within the 3-second sliding window.
+    </p>
+  </section>
+
+  <section id="limitations">
+    <h2>6. What Worked, Limitations &amp; Conclusions</h2>
+    <div class="two-col">
+      <div class="card">
+        <h3>What Worked Well</h3>
+        <ul>
+          <li>Sub-window degradation (&lt;1.4 s) across all three fault classes with automatic recovery once sensors stabilize.</li>
+          <li>Motion-signature gating suppressed false alerts even when neural confidence exceeded 0.80 without physical impact (e.g., <code>eval_switch_b_to_f</code> Window 3: <code>P(fused)=0.885, impact=False &rarr; alert=False</code>).</li>
+          <li>Offline fault-injection harness and CSV metric extraction allow full verification without hardware.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Limitations &amp; Future Work</h3>
+        <ul>
+          <li><strong>Audio-only false positives:</strong> Pipeline <code>F</code> lacks IMU gating and triggered 1 false positive during the IMU-outage run; adding spectral/energy gating or multi-window confirmation would reduce FPs.</li>
+          <li><strong>Cold-start spike:</strong> Window 1 of Pipeline <code>B</code> incurs a ~700 ms PyTorch warmup; running a dummy inference pass at startup eliminates this.</li>
+          <li><strong>On-device deployment:</strong> Pipeline <code>D</code> (<code>tiny_model.h</code>) is trained and exported to C++, with live BLE-disconnect handoff on the Nano left for future firmware integration.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="contributions">
+    <h2>7. Team Contributions</h2>
+    <div class="two-col">
+      <div class="card">
+        <h3>Shivani Hukkeri</h3>
+        <ul>
+          <li>Implemented and standardized degraded pipelines <code>C</code>, <code>E</code>, and <code>F</code> with live BLE and audio staleness monitors.</li>
+          <li>Trained and exported Pipeline <code>D</code> Tiny MLP to C++ (<code>arduino/tiny_model.h</code>, 71.7% SisFall val acc).</li>
+          <li>Integrated Pipeline <code>E</code> fallback, mid-run fault injection, and switch/recovery latency logging into <code>pipeline_b.py</code>.</li>
+          <li>Built <code>tools/test_fault_injection.py</code>, <code>evaluate_metrics.py</code>, live switching benchmarks, and this final web report.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Gul Nayab</h3>
+        <ul>
+          <li><em>[TODO: Add Gul Nayab's specific contributions before final submission.]</em></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="slides">
+    <h2>8. Presentation Slides, Artifacts &amp; References</h2>
+    <h3>Presentation Slides</h3>
+    <ul>
+      <li>
+        <strong>Midterm Checkpoint Presentation (Fall 2026):</strong>
+        <a href="slides/P06_Checkpoint_Presentation.pdf">PDF</a> &middot;
+        <!-- <a href="slides/midterm-checkpoint.pptx">PPTX Source</a> -->
+      </li>
+      <li>
+        <strong>Final Presentation (Fall 2026):</strong>
+        <a href="slides/P06_Final_Presentation.pdf">PDF</a> &middot;
+        <!-- <a href="slides/final-presentation.pptx">PPTX Source</a> -->
+        <em>(Upload before final submission)</em>
+      </li>
+    </ul>
+
+    <h3>Repository &amp; Reproducibility Links</h3>
+    <ul>
+      <li><a href="https://github.com/shivanibhk/gracefulfall-project">Source Repository (GitHub)</a></li>
+      <li><a href="https://github.com/shivanibhk/gracefulfall-project/blob/main/REPRODUCING.md">Reproduction Instructions (REPRODUCING.md)</a></li>
+      <li><a href="https://github.com/shivanibhk/gracefulfall-project/blob/main/CONTRIBUTIONS.md">Detailed Contributions (CONTRIBUTIONS.md)</a></li>
+      <li><a href="https://github.com/shivanibhk/gracefulfall-project/tree/main/results">Committed Evaluation Traces (results/)</a></li>
+    </ul>
+
+    <h3>References</h3>
+    <ul>
+      <li>Sucerquia, A., L&oacute;pez, J. D., &amp; Vargas-Bonilla, J. F. (2017). <em>SisFall: A Fall and Movement Dataset.</em> Sensors, 17(1), 198.</li>
+      <li>Arduino Nano 33 BLE Sense Rev2 Documentation (BMI270 IMU &amp; MP34DT06JTR PDM Microphone).</li>
+    </ul>
+  </section>
+
+</main>
+
+<footer>
+  GracefulFall &middot; UCLA ECE M202A Group 06 &middot;
+  <a href="https://github.com/shivanibhk/gracefulfall-project">github.com/shivanibhk/gracefulfall-project</a>
+</footer>
+
+</body>
+</html>

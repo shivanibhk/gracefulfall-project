@@ -1,0 +1,9 @@
+host_timestamp,pipeline,pipeline_switched,switch_reason,window_number,imu_available,audio_available,imu_rate_hz,audio_rate_hz,imu_sample_count,audio_samples,audio_frames,audio_dropped_frames,imu_normal_probability,imu_fall_probability,audio_normal_probability,audio_fall_probability,fused_fall_probability,free_fall,impact,orientation_change,post_event_quiet,fall_signature,decision,decision_probability,alert
+2026-12-06T08:34:16.138179+00:00,E,False,B -> E,1,True,True,24.236548715462916,9290.804544373921,150,58112,227,0,,,,,,True,False,16.90787124633789,False,False,normal,0.0,False
+2026-12-06T08:34:19.141863+00:00,E,False,B -> E,2,True,True,24.06096897114861,9231.845647332068,221,85504,334,0,,,,,,True,False,7.361832618713379,False,False,normal,0.0,False
+2026-12-06T08:34:22.146441+00:00,E,False,B -> E,3,True,True,23.961923518792055,9287.148573955215,292,113920,445,0,,,,,,True,False,2.673055410385132,False,False,normal,0.0,False
+2026-12-06T08:34:25.148591+00:00,E,False,B -> E,4,True,True,23.823626192826588,9238.273872493119,362,141056,551,0,,,,,,True,False,11.647907257080078,False,False,normal,0.0,False
+2026-12-06T08:34:28.154060+00:00,E,False,B -> E,5,True,True,23.791250959324636,9273.880917483364,434,169472,662,0,,,,,,True,True,73.85221862792969,True,True,fall,1.0,True
+2026-12-06T08:34:31.157063+00:00,E,False,B -> E,6,True,True,23.800546705627298,9324.572634539483,505,198400,775,0,,,,,,False,False,0.6711472272872925,True,False,normal,0.0,False
+2026-12-06T08:34:34.207269+00:00,E,False,B -> E,7,True,True,23.82716049382716,9386.643217586881,579,228352,892,0,,,,,,False,False,58.46376037597656,False,False,normal,0.0,False
+2026-12-06T08:34:37.209439+00:00,E,False,B -> E,8,True,True,23.903798210881362,9385.93794235115,652,256512,1002,0,,,,,,True,False,25.10671615600586,False,False,normal,0.0,False

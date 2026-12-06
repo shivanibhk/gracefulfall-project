@@ -15,3 +15,6 @@ audio_data/
 
 *.csv
 *.wav
+
+# Keep committed evaluation traces for reproducibility
+!results/*.csv

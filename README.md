@@ -1,41 +1,52 @@
-# GracefulFall
+# GracefulFall — Adaptive Wearable Fall Detection Under Sensor & Resource Degradation
 
-Adaptive wearable fall detection under sensor and resource degradation.
+**Course:** UCLA ECE M202A (Fall 2026) — **Group 06**  
+**Team:** Shivani Hukkeri, Gul Nayab  
+**Project Website (Final Web Report):** https://shivanibhk.github.io/gracefulfall-project/
 
-GracefulFall uses an Arduino Nano 33 BLE Sense Rev2 and a Mac host to detect falls using IMU and audio data. A runtime controller monitors sensor availability and selects the best feasible detection pipeline.
+## Overview & Key Findings
 
-The project evaluates whether adaptive pipeline selection can preserve fall-detection capability when sensors, BLE, or compute resources degrade.
+Wearable fall detectors typically assume continuous, high-rate sensor streams and reliable wireless links. In real deployments, BLE packet drops, microphone disconnects, or host compute loss silently break single-pipeline detectors. **GracefulFall** pairs an **Arduino Nano 33 BLE Sense Rev2** with a **Mac host** and a live runtime controller that continuously monitors sensor health and degrades gracefully across tiered detection pipelines (`A -> B -> C -> E -> F -> D`) without dropping coverage.
 
-## System architecture
+**Main Measured Results (Live Hardware + Fault Injection):**
+- **~20× compute reduction across degradation tiers:** Steady-state median inference latency drops from **9.59 ms** (`B`, multimodal IMU+Audio CNN) → **1.46 ms** (`C`, IMU-only CNN) → **0.47 ms** (`E`, rate-invariant threshold fallback).
+- **Sub-window fault switching:** Live mid-run fault injection triggers degradation in **194 ms** (`B -> C`), **965 ms** (`B -> E`), and **371 ms / 1338 ms** (`B -> E -> F`), with automatic recovery in **0.7–1.3 s** once sensors return.
+- **End-to-end fall detection latency:** **1.385 s mean** (**1.362 s median**, range 0.106–2.887 s, $N=9$ IMU-backed falls), bounded by sliding-window alignment rather than inference time.
+- **Offline verification:** 4/4 fault-injection hierarchy tests (`B`, `C`, `E`, `F`, `D`) pass in `tools/test_fault_injection.py`.
 
-- **Arduino Nano 33 BLE Sense Rev2**
-  - BMI270/BMM150 IMU
-  - Built-in PDM microphone
-  - BLE IMU streaming
-  - USB audio streaming
-- **Mac host**
-  - PyTorch inference
-  - Audio/IMU fusion
-  - Runtime controller
-  - Fault-injection experiments
-  - CSV logging
+## Implemented Scope & Limitations
 
-## Pipeline definitions
+| Pipeline | Sensors | Execution | Method | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **A (`full_mac`)** | IMU + Audio + PPG | Mac | Multimodal + cardiac context | Planned |
+| **B (`imu_audio_mac`)** | IMU + Audio | Mac | Late-fusion CNN + motion-signature gate | **Implemented & hardware-tested** |
+| **C (`imu_mac`)** | IMU | Mac | 1D CNN (`sisfall_heavy_model.pth`) | **Implemented & hardware-tested** |
+| **D (`local_imu`)** | IMU | Nano 33 BLE | Exported Tiny MLP (`arduino/tiny_model.h`, 71.7% val acc) | **Trained & exported; offline-tested** |
+| **E (`imu_threshold`)** | IMU | Mac / Nano | Rate-invariant motion-signature heuristic | **Implemented & hardware-tested** |
+| **F (`audio_mac`)** | Audio | Mac | Audio CNN (`audio_model.pth`) | **Implemented & hardware-tested** |
 
-Pipelines are ordered from highest capability to degraded fallback:
+**Known Limitations:** Audio-only mode (`F`) cannot use the IMU motion-signature gate and is more susceptible to percussive false positives (e.g., loud impacts/claps). Pipeline `B` exhibits a one-time ~700 ms cold-start warmup on Window 1 due to PyTorch/audio initialization before settling to ~9.6 ms.
 
-| Pipeline | Sensors | Execution | Purpose | Status |
-|---|---|---|---|---|
-| **A: `full_mac`** | IMU + audio + PPG | Mac | Full multimodal detection with cardiac context | Planned |
-| **B: `imu_audio_mac`** | IMU + audio | Mac | Primary multimodal fall detector | Implemented prototype |
-| **C: `imu_mac`** | IMU | Mac | Neural IMU fallback when audio is unavailable | Implemented prototype |
-| **D: `local_imu`** | IMU | Nano | On-device model when Mac execution is unavailable | Planned |
-| **E: `imu_threshold`** | IMU | Nano or Mac | Simple threshold fallback | Planned |
-| **F: `audio_mac`** | Audio | Mac | Audio-only fallback when IMU is unavailable | Implemented prototype |
+## Repository Structure
 
-The controller currently selects among Pipelines B, C, and F.
+| Path | Purpose |
+| :--- | :--- |
+| `pipelines/` | Main runtime entry points: `pipeline_b.py` (adaptive host controller + mid-run fault injection), `pipeline_c.py`, `pipeline_e.py`, `pipeline_f.py` |
+| `controller.py` | Pipeline selection state machine (`A–F` degradation logic) |
+| `fault_injection.py` | Software fault-injection utilities (audio disable, IMU disable, BLE packet drop, timed fault windows) |
+| `imu/` | IMU CNN model, training scripts, and `train_export_pipeline_d.py` (Tiny MLP → C++ header exporter) |
+| `audio_fall_detection/` | Audio CNN model and spectrogram/feature extraction |
+| `detectors/` | Shared motion-signature and detection helpers |
+| `sensors/` | BLE IMU and USB audio streaming interfaces |
+| `arduino/` & `wearable-node/` | Arduino Nano 33 BLE Sense Rev2 firmware and exported `tiny_model.h` |
+| `tools/` | Offline test harness (`test_fault_injection.py`) |
+| `evaluate_metrics.py` | Computes inference latency, switching/recovery delay, and E2E detection latency from CSV logs |
+| `results/` | Committed evaluation CSV traces from live hardware and fault-injection runs |
+| `docs/` | GitHub Pages final web report (`docs/index.html`) and presentation slides (`docs/slides/`) |
 
-Typical degradation paths are:
+## Documentation & Artifacts
 
-```text
-A → B → C → D → E → F
+- **Installation & Reproduction Steps:** [REPRODUCING.md](REPRODUCING.md)
+- **Team Member Contributions:** [CONTRIBUTIONS.md](CONTRIBUTIONS.md)
+- **Final Web Report:** https://shivanibhk.github.io/gracefulfall-project/
+- **Presentation Slides:** [docs/slides/](docs/slides/) (Midterm Checkpoint & Final Presentation)

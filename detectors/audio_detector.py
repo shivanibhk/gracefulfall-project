@@ -15,6 +15,7 @@ def load_audio_model(model_path):
     checkpoint = torch.load(
         Path(model_path),
         map_location="cpu",
+        weights_only=False,
     )
 
     if "model_state" in checkpoint:

@@ -16,7 +16,7 @@ class NanoHIFDAdapter:
 
     def __init__(self, checkpoint_path, device="cpu"):
         self.device = torch.device(device)
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        checkpoint = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
         self.model = HIFDNet().to(self.device)
         self.model.load_state_dict(checkpoint["model_state"])
         self.model.eval()

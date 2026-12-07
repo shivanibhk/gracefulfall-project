@@ -3,7 +3,7 @@ import argparse
 import librosa
 import torch
 
-from audio_model import (
+from audio_fall_detection.audio_model import (
     AudioFallCNN,
     wav_to_log_mel,
 )

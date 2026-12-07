@@ -7,7 +7,7 @@ import torch
 from sklearn.metrics import classification_report, confusion_matrix
 from torch.utils.data import DataLoader, Dataset
 
-from audio_model import AudioFallCNN, wav_to_log_mel
+from audio_fall_detection.audio_model import AudioFallCNN, wav_to_log_mel
 
 
 class SafeDataset(Dataset):

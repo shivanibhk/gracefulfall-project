@@ -1,5 +1,4 @@
-"""Pipeline A: IMU + audio + PPG on the Mac
-Best-quality pipeline when all sensors and compute are available."""
+"""Adaptive Pipeline A runner with B/C/E/F fallbacks."""
 
 import argparse
 import asyncio
@@ -10,33 +9,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+import torch
 from bleak import BleakClient, BleakScanner
 
-from controller import (
-    PipelineController,
-    SensorHealth,
-)
+from controller import PipelineController, SensorHealth
 from detectors.audio_detector import (
     load_audio_model,
     predict_audio_samples,
 )
-from detectors.fusion_detector import (
-    fuse_predictions,
-)
+from detectors.fusion_detector import fuse_predictions
 from detectors.imu_detector import (
     fall_motion_signature,
+    predict_imu,
 )
 from fault_injection import (
     FaultAwareIMUCallback,
     FaultAwarePPGCallback,
     FaultProfile,
 )
-from imu.with_ppg.nano_hifd_adapter import (
-    NanoHIFDAdapter,
-)
+from imu.imu_model import FallDetectorNN
+from imu.with_ppg.nano_hifd_adapter import NanoHIFDAdapter
 from sensors.audio_stream import AudioStream
 from sensors.imu_stream import IMUBuffer
 from sensors.ppg_stream import PPGBuffer
+
 
 IMU_UUID = "00002A56-0000-1000-8000-00805f9b34fb"
 
@@ -48,52 +44,81 @@ AUDIO_WINDOW_SECONDS = 3.0
 IMU_BUFFER_SIZE = 250
 IMU_MODEL_SAMPLES = 100
 
+MIN_DEGRADED_IMU_RATE_HZ = 5.0
+MIN_AUDIO_RATE_HZ = 8000.0
+MIN_PPG_RATE_HZ = 2.0
+MIN_PPG_QUALITY = 0.50
+RATE_WINDOW_SECONDS = 1.5
+
 FALL_THRESHOLD = 0.80
 ALERT_COOLDOWN_SECONDS = 5.0
 
-MIN_IMU_RATE_FOR_A = 30.0
-MIN_AUDIO_RATE_FOR_A = 14000.0
-MIN_PPG_RATE_FOR_A = 2.0
-MIN_PPG_QUALITY_FOR_A = 0.50
+
+class RollingRateTracker:
+    def __init__(
+        self,
+        window_seconds=RATE_WINDOW_SECONDS,
+    ):
+        self.window_seconds = window_seconds
+        self.history = deque()
+
+    def update(self, now, total_samples):
+        self.history.append((now, total_samples))
+
+        cutoff = now - self.window_seconds
+
+        while len(self.history) > 2 and self.history[0][0] < cutoff:
+            self.history.popleft()
+
+        if len(self.history) < 2:
+            return 0.0
+
+        old_time, old_count = self.history[0]
+
+        elapsed = now - old_time
+
+        if elapsed <= 1e-6:
+            return 0.0
+
+        return max(
+            0.0,
+            (total_samples - old_count) / elapsed,
+        )
 
 
 class TimestampedIMUBuffer(IMUBuffer):
     """
-    IMUBuffer variant that preserves timestamps.
-
-    IMUBuffer stores only the six IMU channels, while the HIFD adapter
-    needs rows in this format:
-
-        timestamp, ax, ay, az, gx, gy, gz
+    Keep timestamps for HIFD while retaining
+    the shared IMUBuffer API.
     """
 
-    def __init__(self, window_size=250, sample_logger=None):
+    def __init__(
+        self,
+        window_size=250,
+        sample_logger=None,
+    ):
         super().__init__(
-            window_size=window_size,
-            sample_logger=sample_logger,
+            window_size,
+            sample_logger,
         )
 
         self.timestamped_buffer = deque(maxlen=window_size)
 
     def parse_packet(self, sender, data):
         try:
-            decoded = data.decode("utf-8").strip()
+            parts = data.decode("utf-8").strip().split(",")
 
-            parts = decoded.split(",")
+            if len(parts) == 7:
+                timestamp = int(parts[0])
 
-            if len(parts) != 7:
-                return super().parse_packet(
-                    sender,
-                    data,
-                )
+                values = [float(value) for value in parts[1:]]
 
-            timestamp = int(parts[0])
+                self.timestamped_buffer.append([timestamp, *values])
 
-            values = [float(value) for value in parts[1:]]
-
-            self.timestamped_buffer.append([timestamp, *values])
-
-        except (UnicodeDecodeError, ValueError):
+        except (
+            UnicodeDecodeError,
+            ValueError,
+        ):
             pass
 
         super().parse_packet(
@@ -109,7 +134,7 @@ class TimestampedIMUBuffer(IMUBuffer):
 
 
 class CSVLogger:
-    def __init__(self, path, fieldnames):
+    def __init__(self, path, fields):
         self.file = Path(path).open(
             "w",
             newline="",
@@ -117,7 +142,7 @@ class CSVLogger:
 
         self.writer = csv.DictWriter(
             self.file,
-            fieldnames=fieldnames,
+            fieldnames=fields,
         )
 
         self.writer.writeheader()
@@ -135,13 +160,17 @@ class AlertPolicy:
         self.high_prediction_count = 0
         self.last_alert_time = -float("inf")
 
-    def update(self, fall_probability, motion):
-        candidate = fall_probability >= FALL_THRESHOLD and motion["fall_signature"]
+    def update(
+        self,
+        fall_probability,
+        motion=None,
+    ):
+        candidate = fall_probability >= FALL_THRESHOLD
 
-        if candidate:
-            self.high_prediction_count += 1
-        else:
-            self.high_prediction_count = 0
+        if motion is not None:
+            candidate = candidate and motion["fall_signature"]
+
+        self.high_prediction_count = self.high_prediction_count + 1 if candidate else 0
 
         cooldown_complete = (
             time.monotonic() - self.last_alert_time >= ALERT_COOLDOWN_SECONDS
@@ -156,22 +185,41 @@ class AlertPolicy:
         return alert
 
 
-def format_empty(result, key):
+def load_imu_model(path):
+    model = FallDetectorNN()
+
+    checkpoint = torch.load(
+        path,
+        map_location="cpu",
+        weights_only=False,
+    )
+
+    if isinstance(checkpoint, dict) and "model_state" in checkpoint:
+        checkpoint = checkpoint["model_state"]
+
+    model.load_state_dict(checkpoint)
+    model.eval()
+
+    return model
+
+
+def format_result(result, key):
     if result is None:
         return ""
 
     return result.get(key, "")
 
 
-def create_logger(output_prefix):
-    return CSVLogger(
-        f"{output_prefix}_inference.csv",
+def create_loggers(prefix):
+    inference_logger = CSVLogger(
+        f"{prefix}_inference.csv",
         [
             "host_timestamp",
             "pipeline",
             "pipeline_switched",
             "switch_reason",
             "window_number",
+            "inference_ms",
             "imu_available",
             "audio_available",
             "ppg_available",
@@ -185,7 +233,8 @@ def create_logger(output_prefix):
             "audio_dropped_frames",
             "ppg_packets",
             "ppg_dropped_packets",
-            "imu_ppg_fall_probability",
+            "imu_normal_probability",
+            "imu_fall_probability",
             "audio_normal_probability",
             "audio_fall_probability",
             "fused_fall_probability",
@@ -200,6 +249,31 @@ def create_logger(output_prefix):
         ],
     )
 
+    switch_logger = CSVLogger(
+        f"{prefix}_switches.csv",
+        [
+            "host_timestamp",
+            "elapsed_sec",
+            "from_pipeline",
+            "to_pipeline",
+            "switch_reason",
+            "fault_active",
+            "fault_start_sec",
+            "fault_end_sec",
+            "ms_since_fault_start",
+            "ms_since_fault_end",
+            "imu_rate_hz",
+            "audio_rate_hz",
+            "ppg_rate_hz",
+            "ppg_quality",
+        ],
+    )
+
+    return (
+        inference_logger,
+        switch_logger,
+    )
+
 
 async def find_nano():
     print("Scanning for NanoBLE...")
@@ -212,11 +286,9 @@ async def find_nano():
     for _, result in discovered.items():
         device, advertisement = result
 
-        device_name = (device.name or "").lower()
-
-        local_name = (advertisement.local_name or "").lower()
-
-        if device_name == "nanoble" or local_name == "nanoble":
+        if (device.name or "").lower() == "nanoble" or (
+            advertisement.local_name or ""
+        ).lower() == "nanoble":
             return device
 
     return None
@@ -258,24 +330,28 @@ async def run_pipeline(
 
     print("Loading IMU + PPG model...")
 
-    hifd_adapter = NanoHIFDAdapter(imu_ppg_model)
+    hifd_model = NanoHIFDAdapter(imu_ppg_model)
+
+    print("Loading IMU fallback model...")
+
+    imu_model = load_imu_model("imu/sisfall_heavy_model.pth")
 
     print("Loading audio model...")
 
     audio_model = load_audio_model(audio_model_path)
 
-    imu_buffer = TimestampedIMUBuffer(window_size=IMU_BUFFER_SIZE)
+    imu_buffer = TimestampedIMUBuffer(IMU_BUFFER_SIZE)
 
     ppg_buffer = PPGBuffer(maxlen=IMU_BUFFER_SIZE)
 
     imu_callback = FaultAwareIMUCallback(
-        imu_buffer=imu_buffer,
-        fault_profile=fault_profile,
+        imu_buffer,
+        fault_profile,
     )
 
     ppg_callback = FaultAwarePPGCallback(
-        ppg_buffer=ppg_buffer,
-        fault_profile=fault_profile,
+        ppg_buffer,
+        fault_profile,
     )
 
     audio_stream = AudioStream(
@@ -288,12 +364,21 @@ async def run_pipeline(
 
     controller = PipelineController()
     alert_policy = AlertPolicy()
-    inference_logger = create_logger(output_prefix)
+
+    (
+        inference_logger,
+        switch_logger,
+    ) = create_loggers(output_prefix)
+
+    imu_rate_tracker = RollingRateTracker()
+    audio_rate_tracker = RollingRateTracker()
+    ppg_rate_tracker = RollingRateTracker()
 
     nano = await find_nano()
 
     if nano is None:
         inference_logger.close()
+        switch_logger.close()
         raise RuntimeError("NanoBLE was not found")
 
     try:
@@ -312,39 +397,62 @@ async def run_pipeline(
 
             audio_stream.start_streaming()
 
-            print("Pipeline A running: IMU + audio + PPG")
+            print("Adaptive Pipeline A running")
 
             session_start = time.monotonic()
 
-            # Start the timing reference used by FaultProfile.
             fault_profile.start_session(session_start)
 
             last_inference_time = -float("inf")
+
+            window_number = 0
+            previous_pipeline = None
+            previous_fault_active = False
 
             try:
                 while time.monotonic() - session_start < duration:
                     await asyncio.sleep(0.05)
 
+                    now = time.monotonic()
+
                     elapsed = max(
-                        time.monotonic() - session_start,
+                        now - session_start,
                         1e-6,
                     )
 
                     audio_stats = audio_stream.stats()
 
-                    imu_rate = imu_buffer.measured_rate_hz()
+                    fault_active = fault_profile.is_fault_active(now)
 
-                    audio_rate = audio_stats["samples_received"] / elapsed
+                    if fault_active != previous_fault_active:
+                        print(
+                            f"\n[FAULT "
+                            f"{'ON' if fault_active else 'OFF'} "
+                            f"at t={elapsed:.2f}s]"
+                        )
 
-                    ppg_rate = ppg_buffer.measured_rate_hz()
+                        previous_fault_active = fault_active
+
+                    imu_rate = imu_rate_tracker.update(
+                        now,
+                        imu_buffer.stats.sample_count,
+                    )
+
+                    audio_rate = audio_rate_tracker.update(
+                        now,
+                        audio_stats["samples_received"],
+                    )
+
+                    ppg_rate = ppg_rate_tracker.update(
+                        now,
+                        ppg_buffer.stats.sample_count,
+                    )
 
                     ppg_quality = ppg_buffer.quality()
 
                     health = SensorHealth(
-                        # Availability means packets are arriving.
-                        # PipelineController applies rate thresholds separately.
-                        imu_available=(imu_buffer.stats.sample_count > 0),
-                        audio_available=(audio_stats["samples_received"] > 0),
+                        imu_available=(imu_rate >= MIN_DEGRADED_IMU_RATE_HZ),
+                        audio_available=(audio_rate >= MIN_AUDIO_RATE_HZ),
                         ppg_available=(ppg_buffer.stats.sample_count > 0),
                         imu_rate_hz=imu_rate,
                         audio_rate_hz=audio_rate,
@@ -360,91 +468,233 @@ async def run_pipeline(
 
                     selected_pipeline = controller_result["pipeline"]
 
-                    if selected_pipeline != "A":
+                    if controller_result["switched"]:
+                        fault_start = fault_profile.fault_start_monotonic()
+
+                        fault_end = fault_profile.fault_end_monotonic()
+
+                        since_start = ""
+                        since_end = ""
+
+                        if fault_start is not None and now >= fault_start:
+                            since_start = round(
+                                (now - fault_start) * 1000.0,
+                                2,
+                            )
+
+                        if fault_end is not None and now >= fault_end:
+                            since_end = round(
+                                (now - fault_end) * 1000.0,
+                                2,
+                            )
+
+                        switch_logger.write(
+                            {
+                                "host_timestamp": (
+                                    datetime.now(timezone.utc).isoformat()
+                                ),
+                                "elapsed_sec": round(
+                                    elapsed,
+                                    3,
+                                ),
+                                "from_pipeline": (previous_pipeline or "None"),
+                                "to_pipeline": (selected_pipeline),
+                                "switch_reason": (controller_result["reason"]),
+                                "fault_active": (fault_active),
+                                "fault_start_sec": (fault_start),
+                                "fault_end_sec": (fault_end),
+                                "ms_since_fault_start": (since_start),
+                                "ms_since_fault_end": (since_end),
+                                "imu_rate_hz": round(
+                                    imu_rate,
+                                    2,
+                                ),
+                                "audio_rate_hz": round(
+                                    audio_rate,
+                                    1,
+                                ),
+                                "ppg_rate_hz": round(
+                                    ppg_rate,
+                                    2,
+                                ),
+                                "ppg_quality": round(
+                                    ppg_quality,
+                                    3,
+                                ),
+                            }
+                        )
+
+                        print(f"\nPipeline switched: {controller_result['reason']}")
+
+                    previous_pipeline = selected_pipeline
+
+                    imu_ready = imu_buffer.ready()
+
+                    audio_ready = audio_stream.ready()
+
+                    ppg_ready = ppg_buffer.usable(
+                        min_rate_hz=(MIN_PPG_RATE_HZ),
+                        min_quality=(MIN_PPG_QUALITY),
+                    )
+
+                    if selected_pipeline == "A":
+                        if not imu_ready or not audio_ready or not ppg_ready:
+                            continue
+
+                    elif selected_pipeline == "B":
+                        if not imu_ready or not audio_ready:
+                            continue
+
+                    elif selected_pipeline in (
+                        "C",
+                        "E",
+                    ):
+                        if not imu_ready:
+                            continue
+
+                    elif selected_pipeline == "F":
+                        if not audio_ready:
+                            continue
+
+                    else:
                         print(
-                            "\rPipeline A prerequisites "
-                            "not satisfied; controller "
-                            f"recommends {selected_pipeline}",
+                            f"\rNo usable pipeline: {selected_pipeline}",
                             end="",
                             flush=True,
                         )
                         continue
 
-                    if time.monotonic() - last_inference_time < 0.5:
+                    if now - last_inference_time < AUDIO_WINDOW_SECONDS:
                         continue
 
-                    if not imu_buffer.ready():
-                        continue
-
-                    if not ppg_buffer.usable(
-                        min_rate_hz=(MIN_PPG_RATE_FOR_A),
-                        min_quality=(MIN_PPG_QUALITY_FOR_A),
-                    ):
-                        continue
-
-                    if not audio_stream.ready():
-                        continue
-
-                    imu_rows = imu_buffer.timestamped_snapshot()
-
-                    ppg_rows = ppg_buffer.snapshot()
-
-                    if imu_rows is None or ppg_rows is None:
-                        continue
-
-                    last_inference_time = time.monotonic()
-
+                    last_inference_time = now
                     window_number += 1
+
+                    infer_start = time.perf_counter()
 
                     fault_profile.delay_inference()
 
-                    imu_ppg_result = hifd_adapter.predict(
-                        imu_rows,
-                        ppg_rows,
-                    )
+                    imu_result = None
+                    audio_result = None
+                    fusion_result = None
+                    motion = None
 
-                    if imu_ppg_result is None:
-                        continue
+                    if selected_pipeline == "A":
+                        imu_rows = imu_buffer.timestamped_snapshot()
 
-                    audio_result = predict_audio_samples(
-                        model=audio_model,
-                        samples=(audio_stream.snapshot()),
-                    )
+                        ppg_rows = ppg_buffer.snapshot()
 
-                    imu_window = np.asarray(
-                        [row[1:] for row in imu_rows[-100:]],
-                        dtype=np.float32,
-                    )
+                        if imu_rows is None or ppg_rows is None:
+                            continue
 
-                    motion = fall_motion_signature(imu_window)
+                        imu_result = hifd_model.predict(
+                            imu_rows,
+                            ppg_rows,
+                        )
 
-                    fusion_result = fuse_predictions(
-                        imu_result=imu_ppg_result,
-                        audio_result=audio_result,
-                    )
+                        audio_result = predict_audio_samples(
+                            audio_model,
+                            audio_stream.snapshot(),
+                        )
 
-                    probability = fusion_result["fall_probability"]
+                        motion_window = np.asarray(
+                            [row[1:] for row in imu_rows[-IMU_MODEL_SAMPLES:]],
+                            dtype=np.float32,
+                        )
+
+                        motion = fall_motion_signature(motion_window)
+
+                        fusion_result = fuse_predictions(
+                            imu_result,
+                            audio_result,
+                        )
+
+                    elif selected_pipeline == "B":
+                        imu_window = imu_buffer.snapshot()[-IMU_MODEL_SAMPLES:]
+
+                        audio_window = audio_stream.snapshot()
+
+                        imu_result = predict_imu(
+                            imu_model,
+                            imu_window,
+                        )
+
+                        audio_result = predict_audio_samples(
+                            audio_model,
+                            audio_window,
+                        )
+
+                        motion = imu_result["motion"]
+
+                        fusion_result = fuse_predictions(
+                            imu_result,
+                            audio_result,
+                        )
+
+                    elif selected_pipeline == "C":
+                        imu_window = imu_buffer.snapshot()[-IMU_MODEL_SAMPLES:]
+
+                        imu_result = predict_imu(
+                            imu_model,
+                            imu_window,
+                        )
+
+                        motion = imu_result["motion"]
+
+                    elif selected_pipeline == "E":
+                        imu_window = imu_buffer.snapshot()[-IMU_MODEL_SAMPLES:]
+
+                        motion = fall_motion_signature(imu_window)
+
+                    elif selected_pipeline == "F":
+                        audio_result = predict_audio_samples(
+                            audio_model,
+                            audio_stream.snapshot(),
+                        )
+
+                    if fusion_result is not None:
+                        probability = fusion_result["fall_probability"]
+
+                    elif imu_result is not None:
+                        probability = imu_result["fall_probability"]
+
+                    elif audio_result is not None:
+                        probability = audio_result["fall_probability"]
+
+                    else:
+                        probability = (
+                            1.0 if (motion and motion["fall_signature"]) else 0.0
+                        )
 
                     decision = "fall" if probability >= FALL_THRESHOLD else "normal"
 
+                    inference_ms = round(
+                        (time.perf_counter() - infer_start) * 1000.0,
+                        2,
+                    )
+
                     alert = alert_policy.update(
-                        fall_probability=probability,
-                        motion=motion,
+                        probability,
+                        motion,
                     )
 
                     print(
                         f"\rWindow "
                         f"{window_number:04d} | "
-                        f"P(IMU+PPG)="
-                        f"{imu_ppg_result['fall_probability']:.3f} | "
-                        f"P(audio)="
-                        f"{audio_result['fall_probability']:.3f} | "
-                        f"P(fused)="
-                        f"{probability:.3f} | "
-                        f"PPG quality="
-                        f"{ppg_quality:.2f} | "
-                        f"decision={decision} | "
-                        f"alert={alert}",
+                        f"pipeline="
+                        f"{selected_pipeline} | "
+                        f"inf="
+                        f"{inference_ms:.1f}ms | "
+                        f"IMU="
+                        f"{imu_rate:.1f}Hz | "
+                        f"audio="
+                        f"{audio_rate:.0f}Hz | "
+                        f"PPG="
+                        f"{ppg_rate:.1f}Hz | "
+                        f"decision="
+                        f"{decision} | "
+                        f"alert="
+                        f"{alert}",
                         end="",
                         flush=True,
                     )
@@ -452,10 +702,11 @@ async def run_pipeline(
                     inference_logger.write(
                         {
                             "host_timestamp": (datetime.now(timezone.utc).isoformat()),
-                            "pipeline": "A",
+                            "pipeline": (selected_pipeline),
                             "pipeline_switched": (controller_result["switched"]),
                             "switch_reason": (controller_result["reason"]),
                             "window_number": (window_number),
+                            "inference_ms": (inference_ms),
                             "imu_available": (health.imu_available),
                             "audio_available": (health.audio_available),
                             "ppg_available": (health.ppg_available),
@@ -469,24 +720,66 @@ async def run_pipeline(
                             "audio_dropped_frames": (audio_stats["dropped_frames"]),
                             "ppg_packets": (ppg_buffer.stats.sample_count),
                             "ppg_dropped_packets": (ppg_callback.dropped_packets),
-                            "imu_ppg_fall_probability": (
-                                format_empty(
-                                    imu_ppg_result,
+                            "imu_normal_probability": (
+                                format_result(
+                                    imu_result,
+                                    "normal_probability",
+                                )
+                            ),
+                            "imu_fall_probability": (
+                                format_result(
+                                    imu_result,
                                     "fall_probability",
                                 )
                             ),
                             "audio_normal_probability": (
-                                audio_result["normal_probability"]
+                                format_result(
+                                    audio_result,
+                                    "normal_probability",
+                                )
                             ),
                             "audio_fall_probability": (
-                                audio_result["fall_probability"]
+                                format_result(
+                                    audio_result,
+                                    "fall_probability",
+                                )
                             ),
-                            "fused_fall_probability": (probability),
-                            "free_fall": (motion["free_fall"]),
-                            "impact": (motion["impact"]),
-                            "orientation_change": (motion["orientation_change"]),
-                            "post_event_quiet": (motion["post_event_quiet"]),
-                            "fall_signature": (motion["fall_signature"]),
+                            "fused_fall_probability": (
+                                format_result(
+                                    fusion_result,
+                                    "fall_probability",
+                                )
+                            ),
+                            "free_fall": (
+                                format_result(
+                                    motion,
+                                    "free_fall",
+                                )
+                            ),
+                            "impact": (
+                                format_result(
+                                    motion,
+                                    "impact",
+                                )
+                            ),
+                            "orientation_change": (
+                                format_result(
+                                    motion,
+                                    "orientation_change",
+                                )
+                            ),
+                            "post_event_quiet": (
+                                format_result(
+                                    motion,
+                                    "post_event_quiet",
+                                )
+                            ),
+                            "fall_signature": (
+                                format_result(
+                                    motion,
+                                    "fall_signature",
+                                )
+                            ),
                             "decision": decision,
                             "decision_probability": (probability),
                             "alert": alert,
@@ -494,7 +787,11 @@ async def run_pipeline(
                     )
 
                     if alert:
-                        print("\n\n*** FALL DETECTED BY PIPELINE A ***\n")
+                        print(
+                            f"\n\n*** FALL DETECTED BY "
+                            f"PIPELINE "
+                            f"{selected_pipeline} ***\n"
+                        )
 
             finally:
                 await client.stop_notify(IMU_UUID)
@@ -504,15 +801,15 @@ async def run_pipeline(
     finally:
         audio_stream.stop()
         inference_logger.close()
+        switch_logger.close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description=("Run Pipeline A: IMU + audio + PPG."))
+    parser = argparse.ArgumentParser(description=("Run adaptive Pipeline A."))
 
     parser.add_argument(
         "--port",
         required=True,
-        help="Nano USB serial port",
     )
 
     parser.add_argument(
@@ -624,8 +921,8 @@ def main():
             imu_delay_ms=(args.imu_delay_ms),
             ppg_delay_ms=(args.ppg_delay_ms),
             inference_delay_ms=(args.inference_delay_ms),
-            fault_start_sec=args.fault_start_sec,
-            fault_end_sec=args.fault_end_sec,
+            fault_start_sec=(args.fault_start_sec),
+            fault_end_sec=(args.fault_end_sec),
         )
     )
 
@@ -634,4 +931,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nPipeline A stopped.")
+        print("\nPipeline stopped.")

@@ -23,7 +23,7 @@ FALL_THRESHOLD = 0.80
 
 async def find_nano():
     devices = await BleakScanner.discover(timeout=10, return_adv=True)
-    for _, result in devices.items():
+    for _, result in devices.values():
         device, advertisement = result
         if ((device.name or "").lower() == "nanoble"
                 or (advertisement.local_name or "").lower() == "nanoble"):

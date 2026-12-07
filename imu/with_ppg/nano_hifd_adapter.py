@@ -1,12 +1,10 @@
 """Convert Nano IMU + MAX30101 IR packets into HIFD model windows."""
 
-from collections import deque
-
 import numpy as np
 import torch
 from scipy.signal import butter, sosfiltfilt
 
-from imu.train_hifd import HIFDNet
+from imu.with_ppg.train_hifd import HIFDNet
 
 
 class NanoHIFDAdapter:

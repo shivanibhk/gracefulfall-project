@@ -35,9 +35,7 @@ def predict_audio(model, audio_path):
     to the preprocessing used during training.
     """
 
-    mel = wav_to_log_mel(
-        str(audio_path)
-    )
+    mel = wav_to_log_mel(str(audio_path))
 
     features = torch.tensor(
         mel[None, None, :, :],
@@ -53,29 +51,23 @@ def predict_audio(model, audio_path):
         )
 
     return {
-        "normal_probability": float(
-            probabilities[0, 0].item()
-        ),
-        "fall_probability": float(
-            probabilities[0, 1].item()
-        ),
+        "normal_probability": float(probabilities[0, 0].item()),
+        "fall_probability": float(probabilities[0, 1].item()),
         "usable": True,
         "audio_path": str(audio_path),
     }
+
 
 def predict_audio_samples(model, samples):
     """
     Predict one rolling raw-audio window.
 
-    The Nano provides signed int16 PCM.
-    WAV loading normally provides floats in [-1, 1],
-    so the serial samples must be scaled.
+    The Nano BLE audio stream is reconstructed to signed
+    int16 PCM on the host. WAV loading normally provides
+    floats in [-1, 1], so the samples are scaled here.
     """
 
-    audio = (
-        samples.astype("<f4")
-        / 32768.0
-    )
+    audio = samples.astype("<f4") / 32768.0
 
     mel = audio_to_log_mel(audio)
 
@@ -93,11 +85,7 @@ def predict_audio_samples(model, samples):
         )
 
     return {
-        "normal_probability": float(
-            probabilities[0, 0].item()
-        ),
-        "fall_probability": float(
-            probabilities[0, 1].item()
-        ),
+        "normal_probability": float(probabilities[0, 0].item()),
+        "fall_probability": float(probabilities[0, 1].item()),
         "usable": True,
     }

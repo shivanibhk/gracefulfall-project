@@ -1,6 +1,6 @@
 # GracefulFall - Adaptive Wearable Fall Detection Under Sensor & Resource Degradation
 
-**Course:** UCLA ECE M202A (Fall 2026) - **Group 06**  
+**Course:** UCLA ECE M202A (Fall 2026) — **Group 06**  
 **Team:** Shivani Hukkeri, Gul Nayab  
 **Project Website (Final Web Report):** https://shivanibhk.github.io/gracefulfall-project/
 
@@ -8,30 +8,49 @@
 
 Wearable fall detectors typically assume continuous, high-rate sensor streams and reliable wireless links. In real deployments, BLE packet drops, microphone disconnects, or host compute loss silently break single-pipeline detectors. **GracefulFall** pairs an **Arduino Nano 33 BLE Sense Rev2** with a **Mac host** and a live runtime controller that continuously monitors sensor health and degrades gracefully across tiered detection pipelines (`A -> B -> C -> E -> F -> D`) without dropping coverage.
 
-**Main Measured Results (Live Hardware + Fault Injection):**
-- **~20× compute reduction across degradation tiers:** Steady-state median inference latency drops from **9.59 ms** (`B`, multimodal IMU+Audio CNN) → **1.46 ms** (`C`, IMU-only CNN) → **0.47 ms** (`E`, rate-invariant threshold fallback).
-- **Sub-window fault switching:** Live mid-run fault injection triggers degradation in **194 ms** (`B -> C`), **965 ms** (`B -> E`), and **371 ms / 1338 ms** (`B -> E -> F`), with automatic recovery in **0.7–1.3 s** once sensors return.
-- **End-to-end fall detection latency:** **1.385 s mean** (**1.362 s median**, range 0.106–2.887 s, $N=9$ IMU-backed falls), bounded by sliding-window alignment rather than inference time.
+**Main Measured Results (Live Hardware + Fault Injection, 9 Runs):**
+- **~20× compute reduction across degradation tiers:** Steady-state median inference latency drops from **9.59 ms** (`B`, multimodal IMU+Audio CNN) → **1.46 ms** (`C`, IMU-only CNN) → **0.47 ms** (`E`, rate-invariant threshold fallback), with audio-only fallback (`F`) at **8.97 ms**.
+- **Sub-window fault switching:** Live mid-run fault injection triggers degradation in **193.9 ms** (`B -> C`), **965.4 ms** (`B -> E`), and **370.5 ms / 1337.9 ms** (`B -> E -> F`), with automatic recovery in **0.21–1.28 s** once sensors return.
+- **End-to-end fall detection latency:** **1.385 s mean** (**1.362 s median**, range **0.106–2.887 s**, $N=9$ IMU-backed falls), bounded by sliding-window alignment rather than inference time.
 - **Offline verification:** 4/4 fault-injection hierarchy tests (`B`, `C`, `E`, `F`, `D`) pass in `tools/test_fault_injection.py`.
+
+### Benchmark Summary (`python evaluate_metrics.py`)
+
+| Pipeline | $N$ | Mean (ms) | Median (ms) | P95 (ms) | Min (ms) | Max (ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B** (IMU + Audio CNN) | 21 | 108.16 | 9.59 | 696.48 | 5.71 | 722.09 |
+| **C** (IMU CNN) | 5 | 1.41 | 1.46 | 1.53 | 1.15 | 1.54 |
+| **E** (IMU Threshold) | 5 | 0.47 | 0.47 | 0.53 | 0.37 | 0.54 |
+| **F** (Audio CNN) | 5 | 9.09 | 8.97 | 10.23 | 7.54 | 10.39 |
 
 ## Implemented Scope & Limitations
 
 | Pipeline | Sensors | Execution | Method | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **A (`full_mac`)** | IMU + Audio + PPG | Mac | Multimodal + cardiac context | Planned |
-| **B (`imu_audio_mac`)** | IMU + Audio | Mac | Late-fusion CNN + motion-signature gate | **Implemented & hardware-tested** |
-| **C (`imu_mac`)** | IMU | Mac | 1D CNN (`sisfall_heavy_model.pth`) | **Implemented & hardware-tested** |
-| **D (`local_imu`)** | IMU | Nano 33 BLE | Exported Tiny MLP (`arduino/tiny_model.h`, 72.7% val acc) | **Trained & exported; offline-tested** |
+| **A (`full_mac`)** | IMU + Audio + PPG | Mac | HIFD IMU+PPG (`NanoHIFDAdapter`) + Audio CNN late fusion + motion-signature gate | **Implemented (`pipelines/pipeline_a.py`, `imu/with_ppg/`); live benchmarks cover B–F** |
+| **B (`imu_audio_mac`)** | IMU + Audio | Mac | Late-fusion IMU+Audio CNN + motion-signature gate | **Implemented & hardware-tested** |
+| **C (`imu_mac`)** | IMU | Mac | 1D CNN (`imu/sisfall_heavy_model.pth`) + motion-signature gate | **Implemented & hardware-tested** |
+| **D (`local_imu`)** | IMU | Nano 33 BLE | Exported Tiny MLP (`arduino/tiny_model.h`, 6→16→1, 72.7% val acc) | **Trained & exported; offline-tested** |
 | **E (`imu_threshold`)** | IMU | Mac / Nano | Rate-invariant motion-signature heuristic | **Implemented & hardware-tested** |
-| **F (`audio_mac`)** | Audio | Mac | Audio CNN (`audio_model.pth`) | **Implemented & hardware-tested** |
+| **F (`audio_mac`)** | Audio | Mac | Audio CNN (`audio_fall_detection/audio_model.pth`) | **Implemented & hardware-tested** |
 
-**Known Limitations:** Audio-only mode (`F`) cannot use the IMU motion-signature gate and is more susceptible to percussive false positives (e.g., loud impacts/claps). Pipeline `B` exhibits a one-time ~700 ms cold-start warmup on Window 1 due to PyTorch/audio initialization before settling to ~9.6 ms.
+**Known Limitations:**
+- Audio-only mode (`F`) cannot use the IMU motion-signature gate and is more susceptible to percussive false positives (e.g., loud impacts or claps).
+- Pipeline `B` exhibits a one-time ~700 ms cold-start warmup on Window 1 due to PyTorch/audio initialization before settling to ~9.6 ms steady-state latency.
+
+## Quick Start
+
+```bash
+pip install -r requirements.txt
+python evaluate_metrics.py
+python -m tools.test_fault_injection --csv results/real_imu_run.csv
+```
 
 ## Repository Structure
 
 | Path | Purpose |
 | :--- | :--- |
-| `pipelines/` | Main runtime entry points: `pipeline_b.py` (adaptive host controller + mid-run fault injection), `pipeline_c.py`, `pipeline_e.py`, `pipeline_f.py` |
+| `pipelines/` | Main runtime entry points: `pipeline_a.py` (adaptive IMU+Audio+PPG controller), `pipeline_b.py` (adaptive IMU+Audio controller + mid-run fault injection), `pipeline_c.py`, `pipeline_e.py`, `pipeline_f.py` |
 | `controller.py` | Pipeline selection state machine (`A–F` degradation logic) |
 | `fault_injection.py` | Software fault-injection utilities (audio disable, IMU disable, BLE packet drop, timed fault windows) |
 | `imu/` | IMU CNN model, training scripts, and `train_export_pipeline_d.py` (Tiny MLP → C++ header exporter) |

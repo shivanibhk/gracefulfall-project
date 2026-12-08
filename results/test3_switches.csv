@@ -1,0 +1,7 @@
+host_timestamp,elapsed_sec,from_pipeline,to_pipeline,switch_reason,fault_active,fault_start_sec,fault_end_sec,ms_since_fault_start,ms_since_fault_end,imu_rate_hz,audio_rate_hz,ppg_rate_hz,ppg_quality
+2026-12-08T03:40:28.908426+00:00,0.052,None,UNAVAILABLE,None -> UNAVAILABLE,False,0.0,,,,0.0,0.0,0.0,0.0
+2026-12-08T03:40:28.959335+00:00,0.103,UNAVAILABLE,E,UNAVAILABLE -> E,False,0.0,,,,19.65,0.0,19.65,0.0
+2026-12-08T03:40:29.009985+00:00,0.153,E,C,E -> C,False,0.0,,,,29.54,5474.2,19.69,0.0
+2026-12-08T03:40:58.618801+00:00,29.762,C,B,C -> B,False,0.0,,,,31.36,8077.6,16.68,0.393
+2026-12-08T03:40:58.672484+00:00,29.816,B,C,B -> C,False,0.0,,,,31.01,7991.6,16.54,0.393
+2026-12-08T03:40:58.875632+00:00,30.019,C,B,C -> B,False,0.0,,,,30.99,8017.1,15.84,0.397

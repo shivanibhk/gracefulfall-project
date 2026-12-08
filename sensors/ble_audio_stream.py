@@ -1,12 +1,14 @@
 """Receive the Nano microphone stream over BLE notifications.
 
-The firmware sends 8-bit PCM samples reconstructed to int16 on the host.
+The firmware sends 4-bit IMA ADPCM samples reconstructed to int16 on the host.
 Each notification contains:
 
     uint32 timestamp_ms
     uint16 sample_count
-    uint8  encoding       (1 = signed PCM8)
-    int8   samples[sample_count]
+    uint8  encoding       (2 = IMA ADPCM)
+    int16  predictor
+    uint8  step_index
+    uint8  packed samples (two nibbles per byte)
 """
 
 import struct
@@ -15,12 +17,114 @@ import time
 from collections import deque
 
 import numpy as np
+from bleak.exc import BleakError
 
 AUDIO_UUID = "00002A58-0000-1000-8000-00805f9b34fb"
 AUDIO_ENCODING_PCM8 = 1
-AUDIO_HEADER_FORMAT = "<IHB"
+AUDIO_ENCODING_IMA_ADPCM = 2
+AUDIO_HEADER_FORMAT = "<IHBhB"
 AUDIO_HEADER_SIZE = struct.calcsize(AUDIO_HEADER_FORMAT)
-MAX_NOTIFICATION_SAMPLES = 180
+MAX_NOTIFICATION_SAMPLES = 468
+
+IMA_INDEX_TABLE = np.asarray(
+    [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8],
+    dtype=np.int32,
+)
+
+IMA_STEP_TABLE = np.asarray(
+    [
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        16,
+        17,
+        19,
+        21,
+        23,
+        25,
+        28,
+        31,
+        34,
+        37,
+        41,
+        45,
+        50,
+        55,
+        60,
+        66,
+        73,
+        80,
+        88,
+        97,
+        107,
+        118,
+        130,
+        143,
+        157,
+        173,
+        190,
+        209,
+        230,
+        253,
+        279,
+        307,
+        337,
+        371,
+        408,
+        449,
+        494,
+        544,
+        598,
+        658,
+        724,
+        796,
+        876,
+        963,
+        1060,
+        1166,
+        1282,
+        1411,
+        1552,
+        1707,
+        1878,
+        2066,
+        2272,
+        2499,
+        2749,
+        3024,
+        3327,
+        3660,
+        4026,
+        4428,
+        4871,
+        5358,
+        5894,
+        6484,
+        7132,
+        7845,
+        8630,
+        9493,
+        10442,
+        11487,
+        12635,
+        13899,
+        15289,
+        16818,
+        18500,
+        20350,
+        22385,
+        24623,
+        27086,
+        29794,
+        32767,
+    ],
+    dtype=np.int32,
+)
 
 
 class BLEAudioStream:
@@ -65,11 +169,20 @@ class BLEAudioStream:
     async def stop(self, client=None):
         active_client = client or self.client
 
-        if self.started and active_client is not None:
-            await active_client.stop_notify(AUDIO_UUID)
-
-        self.started = False
-        self.client = None
+        try:
+            if (
+                self.started
+                and active_client is not None
+                and active_client.is_connected
+            ):
+                await active_client.stop_notify(AUDIO_UUID)
+        except (BleakError, AttributeError):
+            # The device may already have disconnected or Bleak may have
+            # released service discovery during shutdown.
+            pass
+        finally:
+            self.started = False
+            self.client = None
 
     def reset_session(self):
         with self.lock:
@@ -150,12 +263,21 @@ class BLEAudioStream:
                     self.invalid_frames += 1
                 return
 
-            timestamp, sample_count, encoding = struct.unpack(
+            (
+                timestamp,
+                sample_count,
+                encoding,
+                predictor,
+                step_index,
+            ) = struct.unpack(
                 AUDIO_HEADER_FORMAT,
                 data[:AUDIO_HEADER_SIZE],
             )
 
-            if encoding != AUDIO_ENCODING_PCM8:
+            if encoding not in (
+                AUDIO_ENCODING_PCM8,
+                AUDIO_ENCODING_IMA_ADPCM,
+            ):
                 with self.lock:
                     self.invalid_frames += 1
                 return
@@ -165,22 +287,34 @@ class BLEAudioStream:
                     self.invalid_frames += 1
                 return
 
-            end = AUDIO_HEADER_SIZE + sample_count
+            payload_bytes = (
+                sample_count
+                if encoding == AUDIO_ENCODING_PCM8
+                else (sample_count - 1 + 1) // 2
+            )
+
+            end = AUDIO_HEADER_SIZE + payload_bytes
 
             if len(data) < end:
                 with self.lock:
                     self.invalid_frames += 1
                 return
 
-            pcm8 = np.frombuffer(
-                data,
-                dtype=np.int8,
-                count=sample_count,
-                offset=AUDIO_HEADER_SIZE,
-            ).astype(np.int16)
-
-            # Re-expand signed PCM8 to approximately the original int16 scale.
-            samples = pcm8 * 256
+            if encoding == AUDIO_ENCODING_PCM8:
+                pcm8 = np.frombuffer(
+                    data,
+                    dtype=np.int8,
+                    count=sample_count,
+                    offset=AUDIO_HEADER_SIZE,
+                ).astype(np.int16)
+                samples = pcm8 * 256
+            else:
+                samples = self._decode_adpcm(
+                    data[AUDIO_HEADER_SIZE:end],
+                    sample_count,
+                    predictor,
+                    step_index,
+                )
 
             with self.lock:
                 if self.first_device_timestamp is None:
@@ -196,3 +330,39 @@ class BLEAudioStream:
         except Exception as error:
             with self.lock:
                 self.error = repr(error)
+
+    @staticmethod
+    def _decode_adpcm(payload, sample_count, predictor, step_index):
+        output = np.empty(sample_count, dtype=np.int16)
+        predictor = int(predictor)
+        step_index = int(np.clip(step_index, 0, 88))
+        output[0] = predictor
+
+        for sample_index in range(1, sample_count):
+            packed = payload[(sample_index - 1) // 2]
+            if (sample_index - 1) % 2 == 0:
+                code = packed & 0x0F
+            else:
+                code = (packed >> 4) & 0x0F
+
+            step = int(IMA_STEP_TABLE[step_index])
+            difference = step >> 3
+
+            if code & 1:
+                difference += step >> 2
+            if code & 2:
+                difference += step >> 1
+            if code & 4:
+                difference += step
+
+            if code & 8:
+                predictor -= difference
+            else:
+                predictor += difference
+
+            predictor = int(np.clip(predictor, -32768, 32767))
+            step_index += int(IMA_INDEX_TABLE[code])
+            step_index = int(np.clip(step_index, 0, 88))
+            output[sample_index] = predictor
+
+        return output

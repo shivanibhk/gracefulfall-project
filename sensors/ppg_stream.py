@@ -1,7 +1,47 @@
+import struct
 from collections import deque
 from dataclasses import dataclass
 
-import numpy as np
+PPG_BINARY_FORMAT = "<IHHBBIIhB"
+PPG_BINARY_SIZE = struct.calcsize(PPG_BINARY_FORMAT)
+
+
+def decode_ppg_packet(data):
+    """Decode binary PPG packets, with ASCII compatibility."""
+    if len(data) == PPG_BINARY_SIZE:
+        (
+            timestamp,
+            heart_rate,
+            spo2,
+            confidence,
+            status,
+            ir_led,
+            red_led,
+            r_value_x100,
+            extended_status,
+        ) = struct.unpack(
+            PPG_BINARY_FORMAT,
+            data,
+        )
+
+        return [
+            float(timestamp),
+            float(heart_rate),
+            float(spo2),
+            float(confidence),
+            float(status),
+            float(ir_led),
+            float(red_led),
+            r_value_x100 / 100.0,
+            float(extended_status),
+        ]
+
+    parts = data.decode("utf-8").strip().split(",")
+
+    if len(parts) != 9:
+        raise ValueError("expected nine PPG fields")
+
+    return [float(value) for value in parts]
 
 
 @dataclass
@@ -14,25 +54,13 @@ class PPGStats:
 
 
 class PPGBuffer:
-    """Buffer packets from BLE UUID 2A57.
-
-    Packet format:
-        timestamp,hr,spo2,confidence,status,ir_led,red_led,r_value,ext_status
-    """
-
     def __init__(self, maxlen=250):
         self.buffer = deque(maxlen=maxlen)
         self.stats = PPGStats()
 
     def parse_packet(self, sender, data):
         try:
-            parts = data.decode("utf-8").strip().split(",")
-
-            if len(parts) != 9:
-                self.stats.malformed_packets += 1
-                return
-
-            values = [float(value) for value in parts]
+            values = decode_ppg_packet(data)
             timestamp = int(values[0])
 
             self.buffer.append(values)
@@ -43,11 +71,14 @@ class PPGBuffer:
             self.stats.last_timestamp = timestamp
             self.stats.sample_count += 1
 
-            # A report is valid only when HR and confidence are nonzero.
             if values[1] > 0 and values[3] > 0:
                 self.stats.valid_count += 1
 
-        except (UnicodeDecodeError, ValueError):
+        except (
+            UnicodeDecodeError,
+            ValueError,
+            struct.error,
+        ):
             self.stats.malformed_packets += 1
 
     def snapshot(self):
@@ -57,9 +88,7 @@ class PPGBuffer:
         if len(self.buffer) < 2:
             return False
 
-        elapsed_ms = (
-            self.buffer[-1][0] - self.buffer[0][0]
-        )
+        elapsed_ms = self.buffer[-1][0] - self.buffer[0][0]
 
         return elapsed_ms >= seconds * 1000
 
@@ -68,8 +97,7 @@ class PPGBuffer:
             return 0.0
 
         elapsed_seconds = (
-            self.stats.last_timestamp
-            - self.stats.first_timestamp
+            self.stats.last_timestamp - self.stats.first_timestamp
         ) / 1000.0
 
         if elapsed_seconds <= 0:
@@ -81,10 +109,7 @@ class PPGBuffer:
         if self.stats.sample_count == 0:
             return 0.0
 
-        return (
-            self.stats.valid_count
-            / self.stats.sample_count
-        )
+        return self.stats.valid_count / self.stats.sample_count
 
     def usable(
         self,

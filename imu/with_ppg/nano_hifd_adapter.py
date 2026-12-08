@@ -16,7 +16,11 @@ class NanoHIFDAdapter:
 
     def __init__(self, checkpoint_path, device="cpu"):
         self.device = torch.device(device)
-        checkpoint = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
+        checkpoint = torch.load(
+            checkpoint_path,
+            map_location=self.device,
+            weights_only=False,
+        )
         self.model = HIFDNet().to(self.device)
         self.model.load_state_dict(checkpoint["model_state"])
         self.model.eval()
@@ -28,12 +32,13 @@ class NanoHIFDAdapter:
     def _uniform(rows, columns, end_ms):
         rows = sorted(rows, key=lambda row: row[0])
         times = np.asarray([row[0] for row in rows], dtype=np.float64)
-        values = np.asarray([[row[i] for i in columns] for row in rows], dtype=np.float32)
+        values = np.asarray(
+            [[row[i] for i in columns] for row in rows], dtype=np.float32
+        )
         target = np.linspace(end_ms - 1980.0, end_ms, 100)
-        result = np.column_stack([
-            np.interp(target, times, values[:, i])
-            for i in range(values.shape[1])
-        ])
+        result = np.column_stack(
+            [np.interp(target, times, values[:, i]) for i in range(values.shape[1])]
+        )
         return target, result
 
     @staticmethod
@@ -57,11 +62,13 @@ class NanoHIFDAdapter:
         _, imu = self._uniform(imu_rows, [1, 2, 3, 4, 5, 6], end_ms)
         _, ppg = self._uniform(ppg_rows, [5], end_ms)
 
-        features = np.column_stack([
-            self._remove_gravity(imu[:, :3]),
-            imu[:, 3:6],
-            ppg[:, 0],
-        ])
+        features = np.column_stack(
+            [
+                self._remove_gravity(imu[:, :3]),
+                imu[:, 3:6],
+                ppg[:, 0],
+            ]
+        )
 
         # The MAX30101 baseline differs from HIFD's stored heart channel.
         # Preserve its pulsatile shape, then place it in the HIFD channel scale.

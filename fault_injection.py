@@ -20,9 +20,8 @@ class FaultProfile:
     inference_delay_ms: float = 0.0
 
     fault_start_sec: float = 0.0
-    fault_end_sec: Optional[float] = None
-
-    session_start: Optional[float] = None
+    fault_end_sec: float | None = None
+    session_start: float | None = None
 
     def start_session(self, start_time=None):
         self.session_start = time.monotonic() if start_time is None else start_time
@@ -44,7 +43,6 @@ class FaultProfile:
     def fault_start_monotonic(self):
         if not self.has_faults() or self.session_start is None:
             return None
-
         return self.session_start + self.fault_start_sec
 
     def fault_end_monotonic(self):
@@ -54,7 +52,6 @@ class FaultProfile:
             or self.fault_end_sec is None
         ):
             return None
-
         return self.session_start + self.fault_end_sec
 
     def is_fault_active(self, now=None):
@@ -65,16 +62,12 @@ class FaultProfile:
             return self.fault_start_sec <= 0.0
 
         current = time.monotonic() if now is None else now
-
         elapsed = current - self.session_start
 
         if elapsed < self.fault_start_sec:
             return False
 
-        if self.fault_end_sec is not None and elapsed >= self.fault_end_sec:
-            return False
-
-        return True
+        return not (self.fault_end_sec is not None and elapsed >= self.fault_end_sec)
 
     def keep_audio_frame(self, frame_number):
         if not self.is_fault_active():
@@ -127,6 +120,13 @@ class FaultProfile:
 
 
 class FaultAwareIMUCallback:
+    """
+    Adapter between Bleak and IMUBuffer.
+
+    Bleak calls this object whenever an IMU
+    notification arrives.
+    """
+
     def __init__(
         self,
         imu_buffer,
@@ -144,7 +144,9 @@ class FaultAwareIMUCallback:
 
         self.fault_profile.delay_imu()
 
-        if not self.fault_profile.keep_imu_packet(self.packet_number):
+        keep_packet = self.fault_profile.keep_imu_packet(self.packet_number)
+
+        if not keep_packet:
             self.dropped_packets += 1
             return
 
@@ -164,11 +166,9 @@ class FaultAwareIMUCallback:
 
 
 class FaultAwarePPGCallback:
-    def __init__(
-        self,
-        ppg_buffer,
-        fault_profile,
-    ):
+    """Apply the configured fault profile to PPG notifications."""
+
+    def __init__(self, ppg_buffer, fault_profile):
         self.ppg_buffer = ppg_buffer
         self.fault_profile = fault_profile
 
@@ -181,20 +181,18 @@ class FaultAwarePPGCallback:
 
         self.fault_profile.delay_ppg()
 
-        if not self.fault_profile.keep_ppg_packet(self.packet_number):
+        keep_packet = self.fault_profile.keep_ppg_packet(self.packet_number)
+
+        if not keep_packet:
             self.dropped_packets += 1
             return
 
         self.accepted_packets += 1
-
-        self.ppg_buffer.parse_packet(
-            sender,
-            data,
-        )
+        self.ppg_buffer.parse_packet(sender, data)
 
     def stats(self):
         return {
             "packets_seen": self.packet_number,
-            "packets_accepted": (self.accepted_packets),
-            "packets_dropped": (self.dropped_packets),
+            "packets_accepted": self.accepted_packets,
+            "packets_dropped": self.dropped_packets,
         }

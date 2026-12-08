@@ -15,12 +15,11 @@ def load_model(model_path):
     checkpoint = torch.load(
         model_path,
         map_location=device,
+        weights_only=False,
     )
 
     model = AudioFallCNN()
-    model.load_state_dict(
-        checkpoint["model_state"]
-    )
+    model.load_state_dict(checkpoint["model_state"])
     model.eval()
 
     return model
@@ -33,12 +32,7 @@ def audio_rms(audio_path):
         mono=True,
     )
 
-    return float(
-        (
-            (audio.astype("float64") ** 2)
-            .mean()
-        ) ** 0.5
-    )
+    return float(((audio.astype("float64") ** 2).mean()) ** 0.5)
 
 
 def predict_file(
@@ -75,23 +69,13 @@ def predict_file(
             dim=1,
         )
 
-    normal_probability = (
-        probabilities[0, 0].item()
-    )
+    normal_probability = probabilities[0, 0].item()
 
-    fall_probability = (
-        probabilities[0, 1].item()
-    )
+    fall_probability = probabilities[0, 1].item()
 
-    predicted_label = int(
-        fall_probability >= fall_threshold
-    )
+    predicted_label = int(fall_probability >= fall_threshold)
 
-    predicted_class = (
-        "fall"
-        if predicted_label == 1
-        else "normal"
-    )
+    predicted_class = "fall" if predicted_label == 1 else "normal"
 
     return {
         "normal_probability": normal_probability,
@@ -127,18 +111,9 @@ def main():
 
     print(f"Audio file: {args.audio}")
     print(f"Audio RMS: {result['rms']:.6f}")
-    print(
-        "P(normal) = "
-        f"{result['normal_probability']:.3f}"
-    )
-    print(
-        "P(fall)   = "
-        f"{result['fall_probability']:.3f}"
-    )
-    print(
-        "Prediction: "
-        f"{result['predicted_class'].upper()}"
-    )
+    print(f"P(normal) = {result['normal_probability']:.3f}")
+    print(f"P(fall)   = {result['fall_probability']:.3f}")
+    print(f"Prediction: {result['predicted_class'].upper()}")
 
 
 if __name__ == "__main__":

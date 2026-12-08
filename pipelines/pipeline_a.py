@@ -24,7 +24,10 @@ from fault_injection import (
 from imu.imu_model import FallDetectorNN
 from imu.with_ppg.nano_hifd_adapter import NanoHIFDAdapter
 from sensors.ble_audio_stream import BLEAudioStream
-from sensors.imu_stream import IMUBuffer
+from sensors.imu_stream import (
+    IMUBuffer,
+    decode_imu_packet,
+)
 from sensors.ppg_stream import PPGBuffer
 
 IMU_UUID = "00002A56-0000-1000-8000-00805f9b34fb"
@@ -84,11 +87,8 @@ class TimestampedIMUBuffer(IMUBuffer):
 
     def parse_packet(self, sender, data):
         try:
-            parts = data.decode("utf-8").strip().split(",")
-            if len(parts) == 7:
-                timestamp = int(parts[0])
-                values = [float(value) for value in parts[1:]]
-                self.timestamped_buffer.append([timestamp, *values])
+            timestamp, values = decode_imu_packet(data)
+            self.timestamped_buffer.append([timestamp, *values])
         except (UnicodeDecodeError, ValueError):
             pass
 
@@ -309,7 +309,6 @@ async def run_pipeline(
         switch_logger.close()
         raise RuntimeError("NanoBLE was not found")
 
-    last_health_print = -1.0
     try:
         async with BleakClient(nano.address) as client:
             await client.start_notify(IMU_UUID, imu_callback)
@@ -373,35 +372,6 @@ async def run_pipeline(
                         ppg_quality=ppg_quality,
                     )
 
-                    if now - last_health_print >= 1.0:
-                        last_health_print = now
-
-                        reasons = []
-
-                        if health.imu_rate_hz < 40.0:
-                            reasons.append(f"IMU<{40.0:.0f}Hz")
-
-                        if health.audio_rate_hz < 14000.0:
-                            reasons.append(f"audio<{14000.0:.0f}Hz")
-
-                        if health.ppg_rate_hz < 20.0:
-                            reasons.append(f"PPG<{20.0:.0f}Hz")
-
-                        if health.ppg_quality < 0.50:
-                            reasons.append(f"PPG-quality<{0.50:.2f}")
-
-                        status = (
-                            "READY" if not reasons else "BLOCKED: " + ", ".join(reasons)
-                        )
-
-                        print(
-                            f"\nHEALTH | "
-                            f"IMU={health.imu_rate_hz:.1f}Hz | "
-                            f"audio={health.audio_rate_hz:.0f}Hz | "
-                            f"PPG={health.ppg_rate_hz:.1f}Hz | "
-                            f"PPG-quality={health.ppg_quality:.2f} | "
-                            f"A={status}"
-                        )
                     controller_result = controller.update(health)
                     selected_pipeline = controller_result["pipeline"]
 
@@ -680,4 +650,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nPipeline stopped.")
+        print("\nPipeline A stopped.")

@@ -65,7 +65,7 @@ class PipelineController:
 
     F_LEAVE_AUDIO_HZ = 7500.0
 
-    # Time hysteresis
+    # Time heuristics
 
     ENTER_DWELL_SECONDS = 1.0
     EXIT_DWELL_SECONDS = 1.5

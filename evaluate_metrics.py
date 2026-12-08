@@ -2,7 +2,7 @@ import argparse
 import csv
 import math
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -66,6 +66,70 @@ def analyze_inference_latency(prefixes):
         )
 
 
+def _numeric_values(rows, field):
+    values = []
+
+    for row in rows:
+        value = row.get(field, "")
+
+        if value in ("", None):
+            continue
+
+        try:
+            values.append(float(value))
+        except ValueError:
+            continue
+
+    return values
+
+
+def analyze_runtime_health(prefixes):
+    """Summarize pipeline selection and sensor health per recording."""
+    print("\n=== 1b. Runtime Health and Pipeline Selection ===")
+    print(
+        f"{'Run':<34} {'Windows':>7} {'Pipelines':<18} "
+        f"{'Alerts':>6} {'IMU Hz':>8} {'Audio Hz':>10} "
+        f"{'PPG Hz':>8} {'PPG Q':>7}"
+    )
+    print("-" * 112)
+
+    for prefix in prefixes:
+        path = Path(f"{prefix}_inference.csv")
+
+        if not path.exists():
+            continue
+
+        with path.open("r", newline="") as f:
+            rows = list(csv.DictReader(f))
+
+        if not rows:
+            continue
+
+        pipeline_counts = Counter(row.get("pipeline", "") for row in rows)
+        pipeline_text = ",".join(
+            f"{name}:{count}" for name, count in sorted(pipeline_counts.items())
+        )
+        alerts = sum(row.get("alert") == "True" for row in rows)
+
+        imu = _numeric_values(rows, "imu_rate_hz")
+        audio = _numeric_values(rows, "audio_rate_hz")
+        ppg = _numeric_values(rows, "ppg_rate_hz")
+        quality = _numeric_values(rows, "ppg_quality")
+
+        def median_or_blank(values, digits=1):
+            if not values:
+                return "-"
+            return f"{statistics.median(values):.{digits}f}"
+
+        print(
+            f"{prefix:<34} {len(rows):>7} {pipeline_text:<18} "
+            f"{alerts:>6} {median_or_blank(imu):>8} "
+            f"{median_or_blank(audio, 0):>10} "
+            f"{median_or_blank(ppg):>8} "
+            f"{median_or_blank(quality, 2):>7}"
+        )
+
+
 def analyze_switches(prefixes):
     print("\n=== 2. Pipeline Switching & Recovery Delays ===")
     found = False
@@ -103,10 +167,7 @@ def analyze_switches(prefixes):
 
 def analyze_e2e_detection_latency(prefixes, lookback_sec=4.0, min_impact_g=1.8):
     print("\n=== 3. End-to-End Fall Detection Latency (Impact -> Alert) ===")
-    print(
-        f"{'Run':<24} {'Win':>4} {'Pipe':<5} "
-        f"{'Peak (g)':>9} {'E2E Delay (s)':>14}"
-    )
+    print(f"{'Run':<24} {'Win':>4} {'Pipe':<5} {'Peak (g)':>9} {'E2E Delay (s)':>14}")
     print("-" * 62)
 
     all_delays = []
@@ -174,8 +235,14 @@ def main():
     parser.add_argument(
         "patterns",
         nargs="*",
-        default=["eval_switch_*", "phase3_*"],
-        help="Output prefix glob patterns (default: eval_switch_* phase3_*)",
+        default=[
+            "eval_switch_*",
+            "phase3_*",
+            "pipeline_a_*",
+        ],
+        help=(
+            "Output prefix glob patterns (default: eval_switch_* phase3_* pipeline_a_*)"
+        ),
     )
     args = parser.parse_args()
     prefixes = collect_prefixes(args.patterns)
@@ -185,6 +252,7 @@ def main():
 
     print(f"Found {len(prefixes)} runs: {', '.join(prefixes)}")
     analyze_inference_latency(prefixes)
+    analyze_runtime_health(prefixes)
     analyze_switches(prefixes)
     analyze_e2e_detection_latency(prefixes)
 

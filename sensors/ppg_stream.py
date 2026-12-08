@@ -1,4 +1,5 @@
 import struct
+import time
 from collections import deque
 from dataclasses import dataclass
 
@@ -54,9 +55,10 @@ class PPGStats:
 
 
 class PPGBuffer:
-    def __init__(self, maxlen=250):
+    def __init__(self, maxlen=250, sample_logger=None):
         self.buffer = deque(maxlen=maxlen)
         self.stats = PPGStats()
+        self.sample_logger = sample_logger
 
     def parse_packet(self, sender, data):
         try:
@@ -73,6 +75,22 @@ class PPGBuffer:
 
             if values[1] > 0 and values[3] > 0:
                 self.stats.valid_count += 1
+
+            if self.sample_logger is not None:
+                self.sample_logger(
+                    {
+                        "host_timestamp": time.time(),
+                        "device_timestamp_ms": timestamp,
+                        "heart_rate": values[1],
+                        "spo2": values[2],
+                        "confidence": values[3],
+                        "status": values[4],
+                        "ir_led": values[5],
+                        "red_led": values[6],
+                        "r_value": values[7],
+                        "extended_status": values[8],
+                    }
+                )
 
         except (
             UnicodeDecodeError,

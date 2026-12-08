@@ -20,16 +20,38 @@ import numpy as np
 from bleak.exc import BleakError
 
 AUDIO_UUID = "00002A58-0000-1000-8000-00805f9b34fb"
+
 AUDIO_ENCODING_PCM8 = 1
 AUDIO_ENCODING_IMA_ADPCM = 2
+
 AUDIO_HEADER_FORMAT = "<IHBhB"
 AUDIO_HEADER_SIZE = struct.calcsize(AUDIO_HEADER_FORMAT)
+
 MAX_NOTIFICATION_SAMPLES = 468
 
+
 IMA_INDEX_TABLE = np.asarray(
-    [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8],
+    [
+        -1,
+        -1,
+        -1,
+        -1,
+        2,
+        4,
+        6,
+        8,
+        -1,
+        -1,
+        -1,
+        -1,
+        2,
+        4,
+        6,
+        8,
+    ],
     dtype=np.int32,
 )
+
 
 IMA_STEP_TABLE = np.asarray(
     [
@@ -144,14 +166,17 @@ class BLEAudioStream:
         self.buffer = deque(maxlen=self.window_size)
 
         self.lock = threading.Lock()
+
         self.frames_received = 0
         self.samples_received = 0
         self.dropped_frames = 0
         self.invalid_frames = 0
+
         self.last_device_timestamp = None
         self.first_device_timestamp = None
         self.last_frame_sample_count = 0
         self.last_receive_monotonic = None
+
         self.error = None
         self.frame_number = 0
         self.client = None
@@ -160,10 +185,12 @@ class BLEAudioStream:
     async def start(self, client):
         self.client = client
         self.reset_session()
+
         await client.start_notify(
             AUDIO_UUID,
             self._on_notification,
         )
+
         self.started = True
 
     async def stop(self, client=None):
@@ -176,10 +203,14 @@ class BLEAudioStream:
                 and active_client.is_connected
             ):
                 await active_client.stop_notify(AUDIO_UUID)
-        except (BleakError, AttributeError):
-            # The device may already have disconnected or Bleak may have
-            # released service discovery during shutdown.
+
+        except (
+            BleakError,
+            AttributeError,
+        ):
+            # The device may already have disconnected during shutdown.
             pass
+
         finally:
             self.started = False
             self.client = None
@@ -187,14 +218,17 @@ class BLEAudioStream:
     def reset_session(self):
         with self.lock:
             self.buffer.clear()
+
             self.frames_received = 0
             self.samples_received = 0
             self.dropped_frames = 0
             self.invalid_frames = 0
+
             self.last_device_timestamp = None
             self.first_device_timestamp = None
             self.last_frame_sample_count = 0
             self.last_receive_monotonic = None
+
             self.error = None
             self.frame_number = 0
 
@@ -236,11 +270,11 @@ class BLEAudioStream:
                 "samples_received": self.samples_received,
                 "dropped_frames": self.dropped_frames,
                 "invalid_frames": self.invalid_frames,
-                "last_device_timestamp": self.last_device_timestamp,
-                "first_device_timestamp": self.first_device_timestamp,
-                "last_receive_monotonic": self.last_receive_monotonic,
+                "last_device_timestamp": (self.last_device_timestamp),
+                "first_device_timestamp": (self.first_device_timestamp),
+                "last_receive_monotonic": (self.last_receive_monotonic),
                 "buffer_samples": len(self.buffer),
-                "device_rate_hz": self._measured_rate_hz_locked(),
+                "device_rate_hz": (self._measured_rate_hz_locked()),
                 "error": self.error,
             }
 
@@ -256,11 +290,13 @@ class BLEAudioStream:
             ):
                 with self.lock:
                     self.dropped_frames += 1
+
                 return
 
             if len(data) < AUDIO_HEADER_SIZE:
                 with self.lock:
                     self.invalid_frames += 1
+
                 return
 
             (
@@ -280,11 +316,13 @@ class BLEAudioStream:
             ):
                 with self.lock:
                     self.invalid_frames += 1
+
                 return
 
             if not (0 < sample_count <= MAX_NOTIFICATION_SAMPLES):
                 with self.lock:
                     self.invalid_frames += 1
+
                 return
 
             payload_bytes = (
@@ -298,6 +336,7 @@ class BLEAudioStream:
             if len(data) < end:
                 with self.lock:
                     self.invalid_frames += 1
+
                 return
 
             if encoding == AUDIO_ENCODING_PCM8:
@@ -307,7 +346,9 @@ class BLEAudioStream:
                     count=sample_count,
                     offset=AUDIO_HEADER_SIZE,
                 ).astype(np.int16)
+
                 samples = pcm8 * 256
+
             else:
                 samples = self._decode_adpcm(
                     data[AUDIO_HEADER_SIZE:end],
@@ -323,7 +364,9 @@ class BLEAudioStream:
                 self.last_device_timestamp = timestamp
                 self.last_frame_sample_count = sample_count
                 self.last_receive_monotonic = time.monotonic()
+
                 self.buffer.extend(samples.tolist())
+
                 self.frames_received += 1
                 self.samples_received += sample_count
 
@@ -332,26 +375,49 @@ class BLEAudioStream:
                 self.error = repr(error)
 
     @staticmethod
-    def _decode_adpcm(payload, sample_count, predictor, step_index):
-        output = np.empty(sample_count, dtype=np.int16)
+    def _decode_adpcm(
+        payload,
+        sample_count,
+        predictor,
+        step_index,
+    ):
+        output = np.empty(
+            sample_count,
+            dtype=np.int16,
+        )
+
         predictor = int(predictor)
-        step_index = int(np.clip(step_index, 0, 88))
+        step_index = int(
+            np.clip(
+                step_index,
+                0,
+                88,
+            )
+        )
+
         output[0] = predictor
 
-        for sample_index in range(1, sample_count):
+        for sample_index in range(
+            1,
+            sample_count,
+        ):
             packed = payload[(sample_index - 1) // 2]
+
             if (sample_index - 1) % 2 == 0:
                 code = packed & 0x0F
             else:
                 code = (packed >> 4) & 0x0F
 
             step = int(IMA_STEP_TABLE[step_index])
+
             difference = step >> 3
 
             if code & 1:
                 difference += step >> 2
+
             if code & 2:
                 difference += step >> 1
+
             if code & 4:
                 difference += step
 
@@ -360,9 +426,24 @@ class BLEAudioStream:
             else:
                 predictor += difference
 
-            predictor = int(np.clip(predictor, -32768, 32767))
+            predictor = int(
+                np.clip(
+                    predictor,
+                    -32768,
+                    32767,
+                )
+            )
+
             step_index += int(IMA_INDEX_TABLE[code])
-            step_index = int(np.clip(step_index, 0, 88))
+
+            step_index = int(
+                np.clip(
+                    step_index,
+                    0,
+                    88,
+                )
+            )
+
             output[sample_index] = predictor
 
         return output

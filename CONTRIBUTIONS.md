@@ -9,9 +9,21 @@
 - **Adaptive Switching, Fault Injection & Evaluation:**
   - Integrated Pipeline `E` fallback, mid-run timed fault injection (`fault_injection.py`), and millisecond switch/recovery latency logging into `pipelines/pipeline_b.py`.
   - Fixed live USB audio streaming issues and built the offline fault-injection verification suite (`tools/test_fault_injection.py`).
-  - Wrote `evaluate_metrics.py` and executed live hardware switching and latency benchmarks (`results/eval_switch_*`, `results/phase3_*`).
+  - Wrote `evaluate_metrics.py` measuring per-pipeline latency, switching/recovery delays, and E2E fall detection latency benchmarks (`results/eval_switch_*`, `results/phase3_*`).
 - **Documentation & Project Website:**
   - Created the GitHub Pages final web report (`docs/index.html`), `README.md`, and `REPRODUCING.md`.
 
 ## Gul Nayab
-- `[TODO: Add Gul Nayab's specific contributions — e.g., Nano 33 BLE firmware/BLE streaming, Pipeline A, Pipeline B multimodal fusion & audio model training, controller design, hardware experiments, and presentation slides.]`
+- **Multimodal Sensing & Primary Pipelines (`A`, `B`, `F`):** 
+  - Developed the audio fall detection pipeline (`audio_fall_detection/train_audio_model.py`, `test_audio_mac.py`, `audio_model.pth`, `data/audio/`), late-fusion multimodal detector (`detectors/audio_detector.py`, `detectors/fusion_detector.py`), and adaptive host runners (`pipelines/pipeline_a.py`, `pipelines/pipeline_b.py`). *[Confirm]*
+- **IMU + PPG Modeling (Pipeline A):** 
+  - Implemented the HIFD IMU+PPG models, Nano adapter, and PPG streaming stack (`imu/with_ppg/`, `sensors/ppg_stream.py`). *[Confirm]*
+- **Sensor Streaming & Wearable Firmware:** 
+  - Built BLE/USB streaming interfaces (`sensors/imu_stream.py`, `sensors/audio_stream.py`) and Arduino Nano 33 BLE Sense Rev2 firmware (`wearable-node/wearable-node.ino`, `arduino/imu_ble.ino`). *[Confirm]*
+- **Controller & Reporting:** 
+  - Co-designed the `A–F` pipeline controller (`controller.py`) and fault-injection framework (`fault_injection.py`), and contributed to the final web report (`docs/`) and presentations (`docs/slides/`).
+
+## Joint Efforts
+- System architecture design for tiered graceful degradation (`A -> B -> C -> E -> F -> D`).
+- End-to-end hardware integration, live fall-testing protocol, and debugging of BLE/USB sensor synchronization.
+- Midterm checkpoint presentation, final presentation (`docs/slides/`).

@@ -1,0 +1,98 @@
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class PPGStats:
+    sample_count: int = 0
+    valid_count: int = 0
+    malformed_packets: int = 0
+    first_timestamp: int | None = None
+    last_timestamp: int | None = None
+
+
+class PPGBuffer:
+    """Buffer packets from BLE UUID 2A57.
+
+    Packet format:
+        timestamp,hr,spo2,confidence,status,ir_led,red_led,r_value,ext_status
+    """
+
+    def __init__(self, maxlen=250):
+        self.buffer = deque(maxlen=maxlen)
+        self.stats = PPGStats()
+
+    def parse_packet(self, sender, data):
+        try:
+            parts = data.decode("utf-8").strip().split(",")
+
+            if len(parts) != 9:
+                self.stats.malformed_packets += 1
+                return
+
+            values = [float(value) for value in parts]
+            timestamp = int(values[0])
+
+            self.buffer.append(values)
+
+            if self.stats.first_timestamp is None:
+                self.stats.first_timestamp = timestamp
+
+            self.stats.last_timestamp = timestamp
+            self.stats.sample_count += 1
+
+            # A report is valid only when HR and confidence are nonzero.
+            if values[1] > 0 and values[3] > 0:
+                self.stats.valid_count += 1
+
+        except (UnicodeDecodeError, ValueError):
+            self.stats.malformed_packets += 1
+
+    def snapshot(self):
+        return list(self.buffer)
+
+    def ready(self, seconds=2.0):
+        if len(self.buffer) < 2:
+            return False
+
+        elapsed_ms = (
+            self.buffer[-1][0] - self.buffer[0][0]
+        )
+
+        return elapsed_ms >= seconds * 1000
+
+    def measured_rate_hz(self):
+        if self.stats.first_timestamp is None:
+            return 0.0
+
+        elapsed_seconds = (
+            self.stats.last_timestamp
+            - self.stats.first_timestamp
+        ) / 1000.0
+
+        if elapsed_seconds <= 0:
+            return 0.0
+
+        return self.stats.sample_count / elapsed_seconds
+
+    def quality(self):
+        if self.stats.sample_count == 0:
+            return 0.0
+
+        return (
+            self.stats.valid_count
+            / self.stats.sample_count
+        )
+
+    def usable(
+        self,
+        min_rate_hz=30.0,
+        min_quality=0.50,
+    ):
+        return (
+            self.ready()
+            and self.measured_rate_hz() >= min_rate_hz
+            and self.quality() >= min_quality
+        )

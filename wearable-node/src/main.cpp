@@ -3,6 +3,8 @@
 #include <Arduino_BMI270_BMM150.h>
 #include <PDM.h>
 #include <cstring>
+#include <Wire.h>
+#include <SparkFun_Bio_Sensor_Hub_Library.h>
 
 // BLE IMU configuration
 BLEService sensorService("180C");
@@ -12,6 +14,23 @@ BLEStringCharacteristic dataCharacteristic(
     BLERead | BLENotify,
     100
 );
+
+// PPG/biometric data has its own BLE characteristic. Do not print it to USB
+// Serial because USB Serial carries binary audio frames.
+BLEStringCharacteristic ppgCharacteristic(
+    "2A57",
+    BLERead | BLENotify,
+    100
+);
+
+constexpr int BIO_RESET_PIN = 3;
+constexpr int BIO_MFIO_PIN = 2;
+constexpr unsigned long PPG_INTERVAL_MS = 20;
+
+SparkFun_Bio_Sensor_Hub bioHub(BIO_RESET_PIN, BIO_MFIO_PIN);
+bioData biometric_data;
+unsigned long last_ppg_send_time = 0;
+bool bio_sensor_available = false;
 
 float x;
 float y;
@@ -51,6 +70,7 @@ volatile uint32_t dropped_audio_blocks = 0;
 
 // Streaming control
 volatile bool streaming_enabled = false;
+volatile bool ble_streaming_enabled = false;
 
 
 // Microphone interrupt callback
@@ -157,6 +177,7 @@ void process_host_commands() {
                 dropped_audio_blocks = 0;
 
                 streaming_enabled = true;
+                ble_streaming_enabled = true;
 
                 interrupts();
 
@@ -174,6 +195,7 @@ void process_host_commands() {
                 noInterrupts();
 
                 streaming_enabled = false;
+                ble_streaming_enabled = false;
                 audio_ready_blocks = 0;
 
                 interrupts();
@@ -272,7 +294,7 @@ void send_audio_frame() {
 
 // Send one IMU sample over BLE
 void send_imu_sample() {
-    if (!streaming_enabled) {
+    if (!ble_streaming_enabled) {
         return;
     }
 
@@ -328,6 +350,43 @@ void send_imu_sample() {
 }
 
 
+// Send one combined biometric/LED report over BLE at 4 Hz.
+// Packet: timestamp,hr_bpm,spo2_pct,confidence,status,ir_led,red_led,r_value,ext_status
+void send_ppg_sample() {
+    if (!ble_streaming_enabled || !bio_sensor_available) {
+        return;
+    }
+
+    unsigned long now = millis();
+    if (now - last_ppg_send_time < PPG_INTERVAL_MS) {
+        return;
+    }
+    last_ppg_send_time = now;
+
+    // One FIFO read keeps the LED and biometric values from different reports
+    // from being accidentally paired.
+    biometric_data = bioHub.readSensorBpm();
+
+    char payload[100];
+    snprintf(
+        payload,
+        sizeof(payload),
+        "%lu,%u,%u,%u,%u,%lu,%lu,%.2f,%u",
+        now,
+        biometric_data.heartRate,
+        biometric_data.oxygen,
+        biometric_data.confidence,
+        biometric_data.status,
+        biometric_data.irLed,
+        biometric_data.redLed,
+        biometric_data.rValue,
+        biometric_data.extStatus
+    );
+
+    ppgCharacteristic.writeValue(payload);
+}
+
+
 // Setup
 void setup() {
     // The Python audio receiver expects 921600 baud.
@@ -338,6 +397,26 @@ void setup() {
         && millis() < 3000
     ) {
         delay(10);
+    }
+
+    Wire.begin();
+
+    int bio_status = bioHub.begin();
+    if (bio_status != 0) {
+        Serial.print("BIO_HUB_BEGIN_FAIL:");
+        Serial.println(bio_status);
+    } else {
+        // MODE_TWO includes the extended biometric report.
+        int bio_config_status = bioHub.configSensorBpm(2);
+        if (bio_config_status != 0) {
+            Serial.print("BIO_HUB_CONFIG_FAIL:");
+            Serial.println(bio_config_status);
+        } else {
+            bioHub.setPulseWidth(411);
+            bioHub.setSampleRate(400);
+            bio_sensor_available = true;
+            Serial.println("BIO_HUB_READY");
+        }
     }
 
 
@@ -374,6 +453,10 @@ void setup() {
         dataCharacteristic
     );
 
+    sensorService.addCharacteristic(
+        ppgCharacteristic
+    );
+
     BLE.addService(
         sensorService
     );
@@ -399,6 +482,7 @@ void setup() {
     PDM.setGain(10);
 
     streaming_enabled = false;
+    ble_streaming_enabled = true;
 
     Serial.println("IMU_READY");
     Serial.println("AUDIO_READY");
@@ -414,6 +498,8 @@ void loop() {
     process_host_commands();
 
     send_imu_sample();
+
+    send_ppg_sample();
 
     send_audio_frame();
 

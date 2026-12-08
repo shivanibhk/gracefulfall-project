@@ -1,3 +1,4 @@
+import time
 from dataclasses import dataclass
 
 
@@ -21,95 +22,227 @@ class SensorHealth:
 
 class PipelineController:
     """
-    Selects the best feasible pipeline.
+    Selects the best feasible pipeline using entry thresholds,
+    leave thresholds, and hysteresis.
 
-    Current active pipelines:
-
-        A = IMU + audio + PPG on Mac
-
-        B = IMU + audio on Mac
-        C = IMU-only neural model on Mac
-        F = audio-only model on Mac
-
-    Future pipelines:
-
-        D = local IMU model on Nano
-        E = IMU threshold fallback
+    A = IMU + audio + PPG
+    B = IMU + audio
+    C = IMU-only neural model
+    D = Nano model
+    E = IMU threshold fallback
+    F = audio-only fallback
     """
 
-    MIN_IMU_RATE_HZ = 25.0
-    MIN_AUDIO_RATE_HZ = 8000.0
-    MIN_PPG_RATE_HZ = 20.0
+    # Entry thresholds
+
+    A_MIN_IMU_HZ = 33.0
+    A_MIN_AUDIO_HZ = 9000.0
+    A_MIN_PPG_HZ = 17.0
+    A_MIN_PPG_QUALITY = 0.35
+
+    B_MIN_IMU_HZ = 30.0
+    B_MIN_AUDIO_HZ = 8500.0
+
+    C_MIN_IMU_HZ = 25.0
+
+    E_MIN_IMU_HZ = 5.0
+
+    F_MIN_AUDIO_HZ = 8500.0
+
+    # Leave thresholds
+
+    A_LEAVE_IMU_HZ = 30.0
+    A_LEAVE_AUDIO_HZ = 7500.0
+    A_LEAVE_PPG_HZ = 15.0
+    A_LEAVE_PPG_QUALITY = 0.25
+
+    B_LEAVE_IMU_HZ = 25.0
+    B_LEAVE_AUDIO_HZ = 7500.0
+
+    C_LEAVE_IMU_HZ = 23.0
+
+    E_LEAVE_IMU_HZ = 4.0
+
+    F_LEAVE_AUDIO_HZ = 7500.0
+
+    # Time hysteresis
+
+    ENTER_DWELL_SECONDS = 1.0
+    EXIT_DWELL_SECONDS = 1.5
 
     def __init__(self):
         self.current_pipeline = None
         self.last_switch_reason = None
 
-    def choose(self, health):
-        # Pipeline A: full multimodal pipeline.
-        if (
+        self.pending_pipeline = None
+        self.pending_since = None
+
+    def _a_available(self, health):
+        return (
             health.imu_available
             and health.audio_available
             and health.ppg_available
             and health.mac_available
-            and health.imu_rate_hz >= 40.0
-            and health.audio_rate_hz >= 14000.0
-            and health.ppg_rate_hz >= self.MIN_PPG_RATE_HZ
-            and health.ppg_quality >= 0.50
+            and health.imu_rate_hz >= self.A_MIN_IMU_HZ
+            and health.audio_rate_hz >= self.A_MIN_AUDIO_HZ
+            and health.ppg_rate_hz >= self.A_MIN_PPG_HZ
+            and health.ppg_quality >= self.A_MIN_PPG_QUALITY
             and health.cpu_load < 0.80
-        ):
-            return "A"
+        )
 
-        # Current best pipeline.
-        if (
+    def _b_available(self, health):
+        return (
             health.imu_available
             and health.audio_available
             and health.mac_available
-            and health.imu_rate_hz >= self.MIN_IMU_RATE_HZ
-            and health.audio_rate_hz >= self.MIN_AUDIO_RATE_HZ
+            and health.imu_rate_hz >= self.B_MIN_IMU_HZ
+            and health.audio_rate_hz >= self.B_MIN_AUDIO_HZ
             and health.cpu_load < 0.90
-        ):
-            return "B"
+        )
 
-        # IMU-only neural model on the Mac.
-        if (
+    def _c_available(self, health):
+        return (
             health.imu_available
             and health.mac_available
-            and health.imu_rate_hz >= self.MIN_IMU_RATE_HZ
-        ):
+            and health.imu_rate_hz >= self.C_MIN_IMU_HZ
+        )
+
+    def _e_available(self, health):
+        return health.imu_available and health.imu_rate_hz >= self.E_MIN_IMU_HZ
+
+    def _f_available(self, health):
+        return (
+            health.audio_available
+            and health.mac_available
+            and health.audio_rate_hz >= self.F_MIN_AUDIO_HZ
+        )
+
+    def choose(self, health):
+        """
+        Choose the highest-quality pipeline using entry thresholds.
+        """
+
+        if self._a_available(health):
+            return "A"
+
+        if self._b_available(health):
+            return "B"
+
+        if self._c_available(health):
             return "C"
 
-        # Lightweight Nano model.
         if health.imu_available and health.nano_model_available:
             return "D"
 
-        # Simple threshold fallback.
-        if health.imu_available:
+        if self._e_available(health):
             return "E"
 
-        # Emergency Audio-only fallback.
-        if (
-            health.audio_available
-            and health.mac_available
-            and health.audio_rate_hz >= self.MIN_AUDIO_RATE_HZ
-        ):
+        if self._f_available(health):
             return "F"
 
         return "UNAVAILABLE"
 
+    def _can_hold_current_pipeline(self, health):
+        """
+        Determine whether the current pipeline can remain active
+        using lower leave thresholds.
+        """
+
+        if self.current_pipeline == "A":
+            return (
+                health.imu_rate_hz >= self.A_LEAVE_IMU_HZ
+                and health.audio_rate_hz >= self.A_LEAVE_AUDIO_HZ
+                and health.ppg_rate_hz >= self.A_LEAVE_PPG_HZ
+                and health.ppg_quality >= self.A_LEAVE_PPG_QUALITY
+            )
+
+        if self.current_pipeline == "B":
+            return (
+                health.imu_rate_hz >= self.B_LEAVE_IMU_HZ
+                and health.audio_rate_hz >= self.B_LEAVE_AUDIO_HZ
+            )
+
+        if self.current_pipeline == "C":
+            return health.imu_rate_hz >= self.C_LEAVE_IMU_HZ
+
+        if self.current_pipeline == "D":
+            return health.imu_available
+
+        if self.current_pipeline == "E":
+            return health.imu_rate_hz >= self.E_LEAVE_IMU_HZ
+
+        if self.current_pipeline == "F":
+            return health.audio_rate_hz >= self.F_LEAVE_AUDIO_HZ
+
+        return False
+
+    def _switch_to(self, selected):
+        previous = self.current_pipeline
+
+        self.current_pipeline = selected
+        self.last_switch_reason = f"{previous} -> {selected}"
+
+        self.pending_pipeline = None
+        self.pending_since = None
+
     def update(self, health):
-        selected = self.choose(health)
+        now = time.monotonic()
+        candidate = self.choose(health)
 
-        switched = selected != self.current_pipeline
+        # Initial state.
+        if self.current_pipeline is None:
+            self._switch_to(candidate)
 
-        if switched:
-            previous = self.current_pipeline
-            self.current_pipeline = selected
+            return {
+                "pipeline": self.current_pipeline,
+                "switched": True,
+                "reason": self.last_switch_reason,
+            }
 
-            self.last_switch_reason = f"{previous} -> {selected}"
+        # No change is needed.
+        if candidate == self.current_pipeline:
+            self.pending_pipeline = None
+            self.pending_since = None
+
+            return {
+                "pipeline": self.current_pipeline,
+                "switched": False,
+                "reason": self.last_switch_reason,
+            }
+
+        # If the current pipeline is still above its leave thresholds,
+        # require the new candidate to remain valid for the entry dwell.
+        current_can_hold = self._can_hold_current_pipeline(health)
+
+        if current_can_hold:
+            dwell_seconds = self.ENTER_DWELL_SECONDS
+        else:
+            dwell_seconds = self.EXIT_DWELL_SECONDS
+
+        # Start or restart candidate timing.
+        if self.pending_pipeline != candidate:
+            self.pending_pipeline = candidate
+            self.pending_since = now
+
+            return {
+                "pipeline": self.current_pipeline,
+                "switched": False,
+                "reason": self.last_switch_reason,
+            }
+
+        pending_duration = now - self.pending_since
+
+        if pending_duration < dwell_seconds:
+            return {
+                "pipeline": self.current_pipeline,
+                "switched": False,
+                "reason": self.last_switch_reason,
+            }
+
+        self._switch_to(candidate)
 
         return {
             "pipeline": self.current_pipeline,
-            "switched": switched,
+            "switched": True,
             "reason": self.last_switch_reason,
         }

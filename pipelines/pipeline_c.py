@@ -1,22 +1,20 @@
-# Pipeline C: IMU CNN + Heuristic on Mac
+# Pipeline C: IMU CNN standalone pipeline using shared BLE runtime.
 # Used when audio is unavailable or degraded, while BLE IMU is healthy.
 
 import argparse
 import asyncio
-import csv
 import time
-from collections import deque
-from datetime import datetime, timezone
-from pathlib import Path
-
-import torch
-from bleak import BleakClient, BleakScanner
 
 from detectors.imu_detector import predict_imu
-from imu.imu_model import FallDetectorNN
+from fault_injection import FaultProfile
+from pipelines.runtime import (
+    BLEHealthMonitor,
+    CSVLogger,
+    load_imu_model,
+    open_ble_session,
+    utc_timestamp,
+)
 from sensors.imu_stream import IMUBuffer
-
-CHAR_UUID = "00002A56-0000-1000-8000-00805f9b34fb"
 
 IMU_WINDOW_SAMPLES = 100
 INFERENCE_EVERY_N_SAMPLES = 5
@@ -25,25 +23,6 @@ FALL_THRESHOLD = 0.80
 REQUIRED_HIGH_PREDICTIONS = 2
 ALERT_COOLDOWN_SECONDS = 5.0
 
-# BLE network degradation thresholds
-STALE_BLE_TIMEOUT_S = 1.5
-MIN_HEALTHY_RATE_HZ = 20.0
-MAX_HEALTHY_GAP_MS = 300.0
-
-
-class CSVLogger:
-    def __init__(self, path, fieldnames):
-        self.file = Path(path).open("w", newline="")
-        self.writer = csv.DictWriter(self.file, fieldnames=fieldnames)
-        self.writer.writeheader()
-
-    def write(self, row):
-        self.writer.writerow(row)
-        self.file.flush()
-
-    def close(self):
-        self.file.close()
-
 
 class IMUAlertPolicy:
     def __init__(self):
@@ -51,95 +30,31 @@ class IMUAlertPolicy:
         self.last_alert_time = -float("inf")
 
     def update(self, fall_probability, fall_signature):
-        if fall_probability >= FALL_THRESHOLD and fall_signature:
+        candidate = fall_probability >= FALL_THRESHOLD and fall_signature
+
+        if candidate:
             self.high_prediction_count += 1
         else:
             self.high_prediction_count = 0
 
-        now = time.monotonic()
-        cooldown_complete = (now - self.last_alert_time) >= ALERT_COOLDOWN_SECONDS
+        cooldown_complete = (
+            time.monotonic() - self.last_alert_time >= ALERT_COOLDOWN_SECONDS
+        )
+
         alert = (
             self.high_prediction_count >= REQUIRED_HIGH_PREDICTIONS
             and cooldown_complete
         )
+
         if alert:
-            self.last_alert_time = now
+            self.last_alert_time = time.monotonic()
             self.high_prediction_count = 0
+
         return alert
 
 
-class BLEHealthMonitor:
-    """Tracks live BLE staleness, sliding-window rate, and packet timestamp gaps."""
-
-    def __init__(self, window_len=50):
-        self.recent_device_ts = deque(maxlen=window_len)
-        self.recent_gaps_ms = deque(maxlen=window_len)
-        self.last_packet_monotonic = None
-        self.disconnected = False
-
-    def on_packet(self, device_timestamp_ms):
-        now = time.monotonic()
-        self.last_packet_monotonic = now
-        if self.recent_device_ts:
-            gap = device_timestamp_ms - self.recent_device_ts[-1]
-            if gap >= 0:
-                self.recent_gaps_ms.append(gap)
-        self.recent_device_ts.append(device_timestamp_ms)
-
-    def on_disconnect(self, _client):
-        self.disconnected = True
-
-    def recent_rate_hz(self):
-        if len(self.recent_device_ts) < 2:
-            return 0.0
-        dt_ms = self.recent_device_ts[-1] - self.recent_device_ts[0]
-        if dt_ms <= 0:
-            return 0.0
-        return (len(self.recent_device_ts) - 1) / (dt_ms / 1000.0)
-
-    def max_recent_gap_ms(self):
-        return max(self.recent_gaps_ms) if self.recent_gaps_ms else 0.0
-
-    def status(self):
-        if self.disconnected:
-            return "disconnected"
-        if self.last_packet_monotonic is None:
-            return "waiting"
-        if (time.monotonic() - self.last_packet_monotonic) > STALE_BLE_TIMEOUT_S:
-            return "stale"
-        rate = self.recent_rate_hz()
-        max_gap = self.max_recent_gap_ms()
-        if (len(self.recent_device_ts) >= 10 and rate < MIN_HEALTHY_RATE_HZ) or (
-            max_gap > MAX_HEALTHY_GAP_MS
-        ):
-            return "lagged"
-        return "nominal"
-
-
-def load_imu_model(path):
-    model = FallDetectorNN()
-    checkpoint = torch.load(path, map_location="cpu")
-    if isinstance(checkpoint, dict) and "model_state" in checkpoint:
-        checkpoint = checkpoint["model_state"]
-    model.load_state_dict(checkpoint)
-    model.eval()
-    return model
-
-
-async def find_nano():
-    print("Scanning for NanoBLE...")
-    discovered = await BleakScanner.discover(timeout=15, return_adv=True)
-    for _, (device, adv) in discovered.items():
-        if (device.name or "") == "NanoBLE" or (adv.local_name or "") == "NanoBLE":
-            return device
-    return None
-
-
-async def run_pipeline(duration, model_path, output_path, imu_log_path=None):
-    print("Loading IMU model...")
-    imu_model = load_imu_model(model_path)
-
-    inf_logger = CSVLogger(
+def create_loggers(output_path, imu_log_path=None):
+    inference_logger = CSVLogger(
         output_path,
         [
             "host_timestamp",
@@ -156,13 +71,42 @@ async def run_pipeline(duration, model_path, output_path, imu_log_path=None):
             "alert",
         ],
     )
-    imu_logger = (
-        CSVLogger(
+
+    imu_logger = None
+
+    if imu_log_path:
+        imu_logger = CSVLogger(
             imu_log_path,
-            ["host_timestamp", "device_timestamp_ms", "ax", "ay", "az", "gx", "gy", "gz"],
+            [
+                "host_timestamp",
+                "device_timestamp_ms",
+                "ax",
+                "ay",
+                "az",
+                "gx",
+                "gy",
+                "gz",
+            ],
         )
-        if imu_log_path
-        else None
+
+    return inference_logger, imu_logger
+
+
+async def run_pipeline(
+    duration,
+    model_path,
+    output_path,
+    imu_log_path=None,
+    imu_drop_every=0,
+    imu_delay_ms=0.0,
+    inference_delay_ms=0.0,
+):
+    print("Loading IMU model...")
+    imu_model = load_imu_model(model_path)
+
+    inference_logger, imu_logger = create_loggers(
+        output_path,
+        imu_log_path,
     )
 
     health = BLEHealthMonitor()
@@ -170,122 +114,206 @@ async def run_pipeline(duration, model_path, output_path, imu_log_path=None):
 
     def on_sample(row):
         health.on_packet(row["device_timestamp_ms"])
+
         if imu_logger is not None:
             imu_logger.write(
-                {"host_timestamp": datetime.now(timezone.utc).isoformat(), **row}
+                {
+                    "host_timestamp": utc_timestamp(),
+                    **row,
+                }
             )
 
-    imu_buffer = IMUBuffer(window_size=IMU_WINDOW_SAMPLES, sample_logger=on_sample)
-
-    nano = await find_nano()
-    if nano is None:
-        print("Could not find NanoBLE.")
-        inf_logger.close()
-        if imu_logger:
-            imu_logger.close()
-        return
-
-    last_inference_sample = 0
-    inference_number = 0
+    fault_profile = FaultProfile(
+        imu_drop_every=imu_drop_every,
+        imu_delay_ms=imu_delay_ms,
+        inference_delay_ms=inference_delay_ms,
+    )
 
     try:
-        async with BleakClient(
-            nano.address, disconnected_callback=health.on_disconnect
-        ) as client:
-            print(f"Connected to NanoBLE ({nano.address}). Starting Pipeline C...")
-            await client.start_notify(CHAR_UUID, imu_buffer.parse_packet)
-            session_start = time.monotonic()
+        imu_buffer = IMUBuffer(
+            window_size=IMU_WINDOW_SAMPLES,
+            sample_logger=on_sample,
+        )
 
-            try:
-                while (time.monotonic() - session_start) < duration:
-                    await asyncio.sleep(0.05)
+        async with open_ble_session(
+            fault_profile,
+            use_imu=True,
+            use_ppg=False,
+            use_audio=False,
+            imu_buffer=imu_buffer,
+            disconnected_callback=health.on_disconnect,
+        ) as session:
+            print("Standalone Pipeline C running over BLE")
 
-                    ble_status = health.status()
-                    if ble_status in ("disconnected", "stale"):
-                        print(
-                            f"\r[DEGRADED] BLE {ble_status} — pausing CNN inference "
-                            "(fallback to Pipeline F/D).",
-                            end="",
-                            flush=True,
-                        )
-                        if ble_status == "disconnected":
-                            break
-                        continue
+            last_inference_sample = 0
+            inference_number = 0
 
-                    if not imu_buffer.ready():
-                        continue
+            while time.monotonic() - session.session_start < duration:
+                await asyncio.sleep(0.05)
 
-                    curr_count = imu_buffer.stats.sample_count
-                    if (curr_count - last_inference_sample) < INFERENCE_EVERY_N_SAMPLES:
-                        continue
+                ble_status = health.status()
 
-                    last_inference_sample = curr_count
-                    inference_number += 1
-                    window = imu_buffer.snapshot()
+                if ble_status == "disconnected":
+                    print("\nBLE disconnected; stopping Pipeline C.")
+                    break
 
-                    t0 = time.perf_counter()
-                    result = predict_imu(model=imu_model, window=window)
-                    inf_ms = (time.perf_counter() - t0) * 1000.0
-
-                    fall_prob = result["fall_probability"]
-                    adl_prob = result.get("adl_probability", 1.0 - fall_prob)
-                    motion = result["motion"]
-                    sig = motion["fall_signature"]
-                    decision = "fall" if (fall_prob >= FALL_THRESHOLD and sig) else "normal"
-                    alert = alert_policy.update(fall_prob, sig)
-
-                    rate = health.recent_rate_hz()
-                    max_gap = health.max_recent_gap_ms()
-
+                if ble_status == "stale":
                     print(
-                        f"\rInf {inference_number:04d} | BLE={ble_status} "
-                        f"({rate:.1f}Hz, gap={max_gap:.0f}ms) | "
-                        f"P(FALL)={fall_prob:.3f} | sig={sig} | {inf_ms:.1f}ms",
+                        "\rBLE stale; pausing Pipeline C.",
                         end="",
                         flush=True,
                     )
+                    continue
 
-                    inf_logger.write(
-                        {
-                            "host_timestamp": datetime.now(timezone.utc).isoformat(),
-                            "pipeline": "C_imu_cnn_mac",
-                            "inference_number": inference_number,
-                            "ble_status": ble_status,
-                            "recent_rate_hz": rate,
-                            "max_gap_ms": max_gap,
-                            "adl_probability": adl_prob,
-                            "fall_probability": fall_prob,
-                            "fall_signature": sig,
-                            "inference_ms": inf_ms,
-                            "decision": decision,
-                            "alert": alert,
-                        }
+                if not imu_buffer.ready():
+                    print(
+                        f"\rCollecting IMU samples: "
+                        f"{len(imu_buffer.buffer)}/"
+                        f"{IMU_WINDOW_SAMPLES}",
+                        end="",
+                        flush=True,
                     )
+                    continue
 
-                    if alert:
-                        print("\n\n*** FALL DETECTED BY PIPELINE C ***\n")
-            finally:
-                if client.is_connected:
-                    await client.stop_notify(CHAR_UUID)
+                sample_count = imu_buffer.stats.sample_count
+
+                if sample_count - last_inference_sample < INFERENCE_EVERY_N_SAMPLES:
+                    continue
+
+                last_inference_sample = sample_count
+                inference_number += 1
+
+                window = imu_buffer.snapshot()
+
+                t0 = time.perf_counter()
+                fault_profile.delay_inference()
+                result = predict_imu(
+                    model=imu_model,
+                    window=window,
+                )
+                inference_ms = (time.perf_counter() - t0) * 1000.0
+
+                fall_probability = result["fall_probability"]
+
+                motion = result["motion"]
+                fall_signature = motion["fall_signature"]
+
+                decision = (
+                    "fall"
+                    if (fall_probability >= FALL_THRESHOLD and fall_signature)
+                    else "normal"
+                )
+
+                alert = alert_policy.update(
+                    fall_probability,
+                    fall_signature,
+                )
+
+                rate = health.recent_rate_hz()
+                max_gap = health.max_recent_gap_ms()
+
+                print(
+                    f"\rInference {inference_number:04d} | "
+                    f"BLE={ble_status} | "
+                    f"IMU={rate:.1f}Hz | "
+                    f"P(FALL)={fall_probability:.3f} | "
+                    f"signature={fall_signature} | "
+                    f"decision={decision} | "
+                    f"alert={alert}",
+                    end="",
+                    flush=True,
+                )
+
+                inference_logger.write(
+                    {
+                        "host_timestamp": utc_timestamp(),
+                        "pipeline": "C_imu_cnn_mac",
+                        "inference_number": inference_number,
+                        "ble_status": ble_status,
+                        "recent_rate_hz": rate,
+                        "max_gap_ms": max_gap,
+                        "adl_probability": result.get(
+                            "adl_probability",
+                            1.0 - fall_probability,
+                        ),
+                        "fall_probability": fall_probability,
+                        "fall_signature": fall_signature,
+                        "inference_ms": inference_ms,
+                        "decision": decision,
+                        "alert": alert,
+                    }
+                )
+
+                if alert:
+                    print("\n\n*** FALL DETECTED BY PIPELINE C ***\n")
+
     finally:
-        inf_logger.close()
-        if imu_logger:
+        inference_logger.close()
+
+        if imu_logger is not None:
             imu_logger.close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run IMU-only CNN Pipeline C.")
-    parser.add_argument("--duration", type=float, default=30.0)
-    parser.add_argument("--model", default="imu/sisfall_heavy_model.pth")
-    parser.add_argument("--output", default="pipeline_c_live.csv")
+    parser = argparse.ArgumentParser(description="Run standalone IMU-CNN Pipeline C.")
+
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=30.0,
+    )
+
+    parser.add_argument(
+        "--model",
+        default="imu/sisfall_heavy_model.pth",
+    )
+
+    parser.add_argument(
+        "--output",
+        default="pipeline_c_live.csv",
+    )
+
     parser.add_argument(
         "--imu-log",
         default=None,
-        help="Optional CSV path to log raw IMU packets for offline replay.",
+        help="Optional CSV path for raw IMU samples.",
     )
+
+    parser.add_argument(
+        "--imu-drop-every",
+        type=int,
+        default=0,
+    )
+
+    parser.add_argument(
+        "--imu-delay-ms",
+        type=float,
+        default=0.0,
+    )
+
+    parser.add_argument(
+        "--inference-delay-ms",
+        type=float,
+        default=0.0,
+    )
+
     args = parser.parse_args()
-    asyncio.run(run_pipeline(args.duration, args.model, args.output, args.imu_log))
+
+    asyncio.run(
+        run_pipeline(
+            duration=args.duration,
+            model_path=args.model,
+            output_path=args.output,
+            imu_log_path=args.imu_log,
+            imu_drop_every=args.imu_drop_every,
+            imu_delay_ms=args.imu_delay_ms,
+            inference_delay_ms=args.inference_delay_ms,
+        )
+    )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nPipeline C stopped.")

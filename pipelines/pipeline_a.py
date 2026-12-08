@@ -1,37 +1,31 @@
-"""Adaptive Pipeline A runner with B/C/E/F fallbacks."""
+"""Pipeline A: Advanced pipeline combining PPG, IMU, and audio
+for fall detection and cardiac context, with dynamic pipeline
+degredation to B/C/E/F."""
 
 import argparse
 import asyncio
-import csv
 import time
-from collections import deque
-from datetime import datetime, timezone
-from pathlib import Path
 
 import numpy as np
-import torch
-from bleak import BleakClient, BleakScanner
 
 from controller import PipelineController, SensorHealth
 from detectors.audio_detector import load_audio_model, predict_audio_samples
 from detectors.fusion_detector import fuse_predictions
 from detectors.imu_detector import fall_motion_signature, predict_imu
-from fault_injection import (
-    FaultAwareIMUCallback,
-    FaultAwarePPGCallback,
-    FaultProfile,
-)
-from imu.imu_model import FallDetectorNN
+from fault_injection import FaultProfile
 from imu.with_ppg.nano_hifd_adapter import NanoHIFDAdapter
-from sensors.ble_audio_stream import BLEAudioStream
-from sensors.imu_stream import (
-    IMUBuffer,
-    decode_imu_packet,
+from pipelines.runtime import (
+    CSVLogger,
+    RollingRateTracker,
+    TimestampedIMUBuffer,
+    create_imu_sample_logger,
+    create_ppg_sample_logger,
+    format_result,
+    load_imu_model,
+    open_ble_session,
+    utc_timestamp,
 )
 from sensors.ppg_stream import PPGBuffer
-
-IMU_UUID = "00002A56-0000-1000-8000-00805f9b34fb"
-PPG_UUID = "00002A57-0000-1000-8000-00805f9b34fb"
 
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_WINDOW_SECONDS = 3.0
@@ -46,72 +40,6 @@ RATE_WINDOW_SECONDS = 1.5
 
 FALL_THRESHOLD = 0.80
 ALERT_COOLDOWN_SECONDS = 5.0
-
-
-class RollingRateTracker:
-    def __init__(self, window_seconds=RATE_WINDOW_SECONDS, maximum_rate=None):
-        self.window_seconds = window_seconds
-        self.maximum_rate = maximum_rate
-        self.history = deque()
-
-    def update(self, now, total_samples):
-        self.history.append((now, total_samples))
-        cutoff = now - self.window_seconds
-
-        while len(self.history) > 2 and self.history[0][0] < cutoff:
-            self.history.popleft()
-
-        if len(self.history) < 2:
-            return 0.0
-
-        old_time, old_count = self.history[0]
-        elapsed = now - old_time
-
-        if elapsed <= 1e-6:
-            return 0.0
-
-        rate = max(0.0, (total_samples - old_count) / elapsed)
-
-        if self.maximum_rate is not None:
-            rate = min(rate, self.maximum_rate)
-
-        return rate
-
-
-class TimestampedIMUBuffer(IMUBuffer):
-    """Keep timestamps for HIFD while retaining the shared IMUBuffer API."""
-
-    def __init__(self, window_size=250, sample_logger=None):
-        super().__init__(window_size, sample_logger)
-        self.timestamped_buffer = deque(maxlen=window_size)
-
-    def parse_packet(self, sender, data):
-        try:
-            timestamp, values = decode_imu_packet(data)
-            self.timestamped_buffer.append([timestamp, *values])
-        except (UnicodeDecodeError, ValueError):
-            pass
-
-        super().parse_packet(sender, data)
-
-    def timestamped_snapshot(self):
-        if len(self.timestamped_buffer) < 2:
-            return None
-        return list(self.timestamped_buffer)
-
-
-class CSVLogger:
-    def __init__(self, path, fields):
-        self.file = Path(path).open("w", newline="")
-        self.writer = csv.DictWriter(self.file, fieldnames=fields)
-        self.writer.writeheader()
-
-    def write(self, row):
-        self.writer.writerow(row)
-        self.file.flush()
-
-    def close(self):
-        self.file.close()
 
 
 class AlertPolicy:
@@ -140,29 +68,11 @@ class AlertPolicy:
         return alert
 
 
-def load_imu_model(path):
-    model = FallDetectorNN()
-    checkpoint = torch.load(
-        path,
-        map_location="cpu",
-        weights_only=False,
-    )
-
-    if isinstance(checkpoint, dict) and "model_state" in checkpoint:
-        checkpoint = checkpoint["model_state"]
-
-    model.load_state_dict(checkpoint)
-    model.eval()
-    return model
-
-
-def format_result(result, key):
-    if result is None:
-        return ""
-    return result.get(key, "")
-
-
 def create_loggers(prefix):
+    imu_logger = create_imu_sample_logger(f"{prefix}_imu_samples.csv")
+
+    ppg_logger = create_ppg_sample_logger(f"{prefix}_ppg_samples.csv")
+
     inference_logger = CSVLogger(
         f"{prefix}_inference.csv",
         [
@@ -221,21 +131,7 @@ def create_loggers(prefix):
         ],
     )
 
-    return inference_logger, switch_logger
-
-
-async def find_nano():
-    print("Scanning for NanoBLE...")
-    discovered = await BleakScanner.discover(timeout=15, return_adv=True)
-
-    for _, result in discovered.items():
-        device, advertisement = result
-        if (device.name or "").lower() == "nanoble" or (
-            advertisement.local_name or ""
-        ).lower() == "nanoble":
-            return device
-
-    return None
+    return imu_logger, ppg_logger, inference_logger, switch_logger
 
 
 async def run_pipeline(
@@ -280,22 +176,14 @@ async def run_pipeline(
     print("Loading audio model...")
     audio_model = load_audio_model(audio_model_path)
 
-    imu_buffer = TimestampedIMUBuffer(IMU_BUFFER_SIZE)
-    ppg_buffer = PPGBuffer(maxlen=IMU_BUFFER_SIZE)
-
-    imu_callback = FaultAwareIMUCallback(imu_buffer, fault_profile)
-    ppg_callback = FaultAwarePPGCallback(ppg_buffer, fault_profile)
-
-    audio_stream = BLEAudioStream(
-        sample_rate=AUDIO_SAMPLE_RATE,
-        window_seconds=AUDIO_WINDOW_SECONDS,
-        frame_filter=fault_profile.keep_audio_frame,
-        frame_delay=fault_profile.delay_audio,
-    )
-
     controller = PipelineController()
     alert_policy = AlertPolicy()
-    inference_logger, switch_logger = create_loggers(output_prefix)
+    (
+        imu_logger,
+        ppg_logger,
+        inference_logger,
+        switch_logger,
+    ) = create_loggers(output_prefix)
 
     imu_rate_tracker = RollingRateTracker(maximum_rate=50.0)
     audio_rate_tracker = RollingRateTracker(
@@ -303,23 +191,29 @@ async def run_pipeline(
     )
     ppg_rate_tracker = RollingRateTracker(maximum_rate=50.0)
 
-    nano = await find_nano()
-    if nano is None:
-        inference_logger.close()
-        switch_logger.close()
-        raise RuntimeError("NanoBLE was not found")
-
     try:
-        async with BleakClient(nano.address) as client:
-            await client.start_notify(IMU_UUID, imu_callback)
-            await client.start_notify(PPG_UUID, ppg_callback)
-
-            await audio_stream.start(client)
-
+        async with open_ble_session(
+            fault_profile,
+            use_imu=imu_enabled,
+            use_ppg=ppg_enabled,
+            use_audio=audio_enabled,
+            imu_buffer=TimestampedIMUBuffer(
+                IMU_BUFFER_SIZE,
+                sample_logger=imu_logger.write,
+            ),
+            ppg_buffer=PPGBuffer(
+                maxlen=IMU_BUFFER_SIZE,
+                sample_logger=ppg_logger.write,
+            ),
+        ) as session:
             print("Adaptive Pipeline A running")
 
-            session_start = time.monotonic()
-            fault_profile.start_session(session_start)
+            session_start = session.session_start
+            imu_buffer = session.imu_buffer
+            ppg_buffer = session.ppg_buffer
+            audio_stream = session.audio_stream
+            ppg_callback = session.ppg_callback
+
             last_inference_time = -float("inf")
             window_number = 0
             previous_pipeline = None
@@ -390,9 +284,7 @@ async def run_pipeline(
 
                         switch_logger.write(
                             {
-                                "host_timestamp": datetime.now(
-                                    timezone.utc
-                                ).isoformat(),
+                                "host_timestamp": utc_timestamp(),
                                 "elapsed_sec": round(elapsed, 3),
                                 "from_pipeline": previous_pipeline or "None",
                                 "to_pipeline": selected_pipeline,
@@ -532,7 +424,7 @@ async def run_pipeline(
 
                     inference_logger.write(
                         {
-                            "host_timestamp": datetime.now(timezone.utc).isoformat(),
+                            "host_timestamp": utc_timestamp(),
                             "pipeline": selected_pipeline,
                             "pipeline_switched": controller_result["switched"],
                             "switch_reason": controller_result["reason"],
@@ -588,11 +480,11 @@ async def run_pipeline(
                         )
 
             finally:
-                await audio_stream.stop(client)
-                await client.stop_notify(IMU_UUID)
-                await client.stop_notify(PPG_UUID)
+                pass
 
     finally:
+        imu_logger.close()
+        ppg_logger.close()
         inference_logger.close()
         switch_logger.close()
 
@@ -650,4 +542,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nPipeline A stopped.")
+        print("\nPipeline stopped.")

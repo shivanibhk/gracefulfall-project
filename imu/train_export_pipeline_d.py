@@ -197,7 +197,7 @@ def main():
     parser = argparse.ArgumentParser(description="Train & export Pipeline D Tiny MLP.")
     parser.add_argument("--sisfall-dir", default=None, help="Path to SisFall dataset root")
     parser.add_argument("--synthetic", action="store_true", help="Train on synthetic data")
-    parser.add_argument("--epochs", type=int, default=40)
+    parser.add_argument("--epochs", type=int, default=150)
     parser.add_argument("--output-header", default="arduino/tiny_model.h")
     args = parser.parse_args()
 

@@ -28,9 +28,9 @@ static const float W1[16][6] = {
     {0.615314f, 0.373547f, 0.009693f, 0.230528f, -1.564806f, -1.109166f}
 };
 
-static const float B1[16] = {-0.280719f, 0.536475f, -0.702084f, 0.186755f, 0.058074f, -0.649283f, 0.532530f, -0.088114f, -0.593116f, 0.540312f, -0.591757f, -1.641634f, 0.292852f, 0.619093f, -0.355734f, -1.453321f};
+static const float BIAS1[16] = {-0.280719f, 0.536475f, -0.702084f, 0.186755f, 0.058074f, -0.649283f, 0.532530f, -0.088114f, -0.593116f, 0.540312f, -0.591757f, -1.641634f, 0.292852f, 0.619093f, -0.355734f, -1.453321f};
 static const float W2[16] = {0.458540f, -0.591202f, 0.421277f, -0.696827f, -0.250849f, 1.059968f, 0.691027f, -0.767449f, 0.638937f, 0.227558f, 0.385282f, 1.251334f, 0.259530f, -0.007511f, -0.800889f, 1.260405f};
-static const float B2     = -0.086293f;
+static const float BIAS2     = -0.086293f;
 
 static inline float run_pipeline_d(const float raw_features[6]) {
   float x[6];
@@ -38,9 +38,9 @@ static inline float run_pipeline_d(const float raw_features[6]) {
     x[j] = (raw_features[j] - FEATURE_MEAN[j]) / FEATURE_STD[j];
   }
 
-  float logit = B2;
+  float logit = BIAS2;
   for (int i = 0; i < 16; i++) {
-    float h = B1[i];
+    float h = BIAS1[i];
     for (int j = 0; j < 6; j++) {
       h += W1[i][j] * x[j];
     }

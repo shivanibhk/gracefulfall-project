@@ -24,11 +24,11 @@ A. Reproduce Inference Latency, Switching Delays, and E2E Fall Latency
 python evaluate_metrics.py
 
 ```
-B. Run Offline Degradation Hierarchy Tests (B → C → E → F → D)
+B. Run Offline Degradation Hierarchy Tests (B -> C -> E -> F -> D)
 ```bash
-python tools/test_fault_injection.py
+python -m tools.test_fault_injection --csv results/real_imu_run.csv
 ```
-Expected Output: 4/4 tests pass (Nominal → B, Audio Stall → C, BLE Lag → E, BLE Stale + Audio Alive → F / Full Outage → D).
+Expected Output: 4/4 tests pass (Nominal -> B, Audio Stall -> C, BLE Lag -> E, BLE Stale + Audio Alive -> F / Full Outage -> D).
 
 
 ## 3. Datasets & Model Weights

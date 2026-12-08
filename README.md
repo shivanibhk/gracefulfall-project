@@ -1,6 +1,6 @@
-# GracefulFall — Adaptive Wearable Fall Detection Under Sensor & Resource Degradation
+# GracefulFall - Adaptive Wearable Fall Detection Under Sensor & Resource Degradation
 
-**Course:** UCLA ECE M202A (Fall 2026) — **Group 06**  
+**Course:** UCLA ECE M202A (Fall 2026) - **Group 06**  
 **Team:** Shivani Hukkeri, Gul Nayab  
 **Project Website (Final Web Report):** https://shivanibhk.github.io/gracefulfall-project/
 
@@ -21,7 +21,7 @@ Wearable fall detectors typically assume continuous, high-rate sensor streams an
 | **A (`full_mac`)** | IMU + Audio + PPG | Mac | Multimodal + cardiac context | Planned |
 | **B (`imu_audio_mac`)** | IMU + Audio | Mac | Late-fusion CNN + motion-signature gate | **Implemented & hardware-tested** |
 | **C (`imu_mac`)** | IMU | Mac | 1D CNN (`sisfall_heavy_model.pth`) | **Implemented & hardware-tested** |
-| **D (`local_imu`)** | IMU | Nano 33 BLE | Exported Tiny MLP (`arduino/tiny_model.h`, 71.7% val acc) | **Trained & exported; offline-tested** |
+| **D (`local_imu`)** | IMU | Nano 33 BLE | Exported Tiny MLP (`arduino/tiny_model.h`, 72.7% val acc) | **Trained & exported; offline-tested** |
 | **E (`imu_threshold`)** | IMU | Mac / Nano | Rate-invariant motion-signature heuristic | **Implemented & hardware-tested** |
 | **F (`audio_mac`)** | Audio | Mac | Audio CNN (`audio_model.pth`) | **Implemented & hardware-tested** |
 

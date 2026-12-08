@@ -42,9 +42,9 @@ Audio Fall Dataset: [TODO: Add dataset source/link and preprocessing notes from 
 
 
 ## 4. Running Live Hardware Experiments
-a. Flash firmware in wearable-node/ to the Arduino Nano 33 BLE Sense Rev2 and connect via USB.
-b. Identify the USB serial port.
-c. Replace /dev/cu.usbmodem21101 below with your device's port.
+a. Flash firmware in wearable-node/ to the Arduino Nano 33 BLE Sense Rev2.
+b. The Python pipelines discover the NanoBLE device and receive IMU, PPG, and audio data over BLE, so power Nano with battery pack or through USB. 
+c. The serial monitor is only needed for firmware diagnostics; the live pipeline commands do not require a port argument.
 
 ### 4.1 Standalone Pipeline Smoke Tests (Individual Tiers)
 Run each fallback tier independently to verify sensor streaming, inference latency, and logging:
@@ -57,10 +57,11 @@ python -m pipelines.pipeline_c --duration 30 --output test_c.csv --imu-log real_
 python -m tools.test_fault_injection --csv real_imu_run.csv
 
 # Pipeline E: Rate-invariant IMU threshold fallback on Mac
-python -m pipelines.pipeline_e --duration 30 --output test_e.csv
+python -m pipelines.pipeline_e --duration 30 --output test_e.csv \
+  --imu-log real_imu_e.csv
 
 # Pipeline F: Audio-only CNN emergency fallback on Mac
-python -m pipelines.pipeline_f --port /dev/cu.usbmodem21101 --duration 30 --output test_f.csv
+python -m pipelines.pipeline_f --duration 30 --output test_f.csv
 ```
 
 ### 4.2 Full-Session Fault Scenarios (Phase 3 Steady-State Evaluation)
@@ -68,23 +69,23 @@ Each command runs the adaptive controller (pipelines/pipeline_b.py) under a cons
 
 ```bash
 # 1. Nominal operation (IMU + Audio healthy -> stays in Pipeline B)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 30 \
+python -m pipelines.pipeline_b --duration 30 \
   --output-prefix phase3_nominal
 
 # 2. Audio outage (microphone stream disabled -> degrades to Pipeline C)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 30 \
+python -m pipelines.pipeline_b --duration 30 \
   --disable-audio --output-prefix phase3_no_audio
 
 # 3. BLE packet lag (drop 1 of every 3 IMU packets -> degrades to Pipeline E)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 30 \
+python -m pipelines.pipeline_b --duration 30 \
   --imu-drop-every 3 --output-prefix phase3_ble_lag_e
 
 # 4. IMU outage (BLE IMU disabled, audio healthy -> degrades to Pipeline F)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 30 \
+python -m pipelines.pipeline_b --duration 30 \
   --disable-imu --output-prefix phase3_no_imu
 
 # 5. Full sensor outage (both IMU & audio disabled -> UNAVAILABLE / local Nano fallback D)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 20 \
+python -m pipelines.pipeline_b --duration 20 \
   --disable-audio --disable-imu --output-prefix phase3_full_outage
 ```
 
@@ -92,17 +93,17 @@ python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 20 \
 Each run starts nominal in Pipeline B, injects a fault from $t = 12\text{ s}$ to $t = 26\text{ s}$, and measures both degradation delay and automatic recovery delay once the fault clears:
 ```bash
 # Test 1: Mid-run audio outage (B -> C -> B)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 40 \
+python -m pipelines.pipeline_b --duration 40 \
   --disable-audio --fault-start-sec 12 --fault-end-sec 26 \
   --output-prefix eval_switch_b_to_c
 
 # Test 2: Mid-run BLE packet lag / 33% drop (B -> E -> B)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 40 \
+python -m pipelines.pipeline_b --duration 40 \
   --imu-drop-every 3 --fault-start-sec 12 --fault-end-sec 26 \
   --output-prefix eval_switch_b_to_e
 
 # Test 3: Mid-run complete IMU outage (B -> E -> F -> E -> B)
-python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 40 \
+python -m pipelines.pipeline_b --duration 40 \
   --disable-imu --fault-start-sec 12 --fault-end-sec 26 \
   --output-prefix eval_switch_b_to_f
 ```
@@ -110,7 +111,7 @@ python -m pipelines.pipeline_b --port /dev/cu.usbmodem21101 --duration 40 \
 ### 4.4 Adaptive Pipeline A (IMU + Audio + PPG)
 When running with the IMU+PPG BLE firmware (imu/with_ppg/ble_nano_imu_ppg_stream/) and trained HIFD weights (imu/with_ppg/hifd_imu_ppg_model.pth):
 ```bash
-python -m pipelines.pipeline_a --port /dev/cu.usbmodem21101 --duration 60 \
+python -m pipelines.pipeline_a --duration 60 \
   --output-prefix pipeline_a_live
 ```
 

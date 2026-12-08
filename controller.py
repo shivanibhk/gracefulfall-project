@@ -15,7 +15,6 @@ class SensorHealth:
 
     mac_available: bool = True
     nano_model_available: bool = False
-
     ppg_rate_hz: float = 0.0
     ppg_quality: float = 0.0
 
@@ -24,28 +23,23 @@ class PipelineController:
     """
     Selects the best feasible pipeline.
 
-    Pipeline A:
-        IMU + audio + PPG on Mac
+    Current active pipelines:
 
-    Pipeline B:
-        IMU + audio on Mac
+        A = IMU + audio + PPG on Mac
 
-    Pipeline C:
-        IMU-only neural model on Mac
+        B = IMU + audio on Mac
+        C = IMU-only neural model on Mac
+        F = audio-only model on Mac
 
-    Pipeline D:
-        Lightweight local IMU model on Nano
+    Future pipelines:
 
-    Pipeline E:
-        IMU threshold fallback
-
-    Pipeline F:
-        Audio-only model on Mac
+        D = local IMU model on Nano
+        E = IMU threshold fallback
     """
 
-    MIN_IMU_RATE_HZ = 30.0
+    MIN_IMU_RATE_HZ = 25.0
     MIN_AUDIO_RATE_HZ = 8000.0
-    MIN_PPG_RATE_HZ = 2.0
+    MIN_PPG_RATE_HZ = 20.0
 
     def __init__(self):
         self.current_pipeline = None
@@ -58,7 +52,7 @@ class PipelineController:
             and health.audio_available
             and health.ppg_available
             and health.mac_available
-            and health.imu_rate_hz >= self.MIN_IMU_RATE_HZ
+            and health.imu_rate_hz >= 40.0
             and health.audio_rate_hz >= 14000.0
             and health.ppg_rate_hz >= self.MIN_PPG_RATE_HZ
             and health.ppg_quality >= 0.50
@@ -66,7 +60,7 @@ class PipelineController:
         ):
             return "A"
 
-        # Pipeline B: IMU + audio.
+        # Current best pipeline.
         if (
             health.imu_available
             and health.audio_available
@@ -77,7 +71,7 @@ class PipelineController:
         ):
             return "B"
 
-        # Pipeline C: IMU-only neural model.
+        # IMU-only neural model on the Mac.
         if (
             health.imu_available
             and health.mac_available
@@ -85,15 +79,15 @@ class PipelineController:
         ):
             return "C"
 
-        # Pipeline D: local Nano IMU model.
+        # Lightweight Nano model.
         if health.imu_available and health.nano_model_available:
             return "D"
 
-        # Pipeline E: simple IMU threshold fallback.
+        # Simple threshold fallback.
         if health.imu_available:
             return "E"
 
-        # Pipeline F: audio-only fallback.
+        # Emergency Audio-only fallback.
         if (
             health.audio_available
             and health.mac_available
@@ -105,6 +99,7 @@ class PipelineController:
 
     def update(self, health):
         selected = self.choose(health)
+
         switched = selected != self.current_pipeline
 
         if switched:

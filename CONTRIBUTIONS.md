@@ -15,11 +15,11 @@
 
 ## Gul Nayab
 - **Multimodal Sensing & Primary Pipelines (`A`, `B`, `F`):** 
-  - Developed the audio fall detection pipeline (`audio_fall_detection/train_audio_model.py`, `test_audio_mac.py`, `audio_model.pth`, `data/audio/`), late-fusion multimodal detector (`detectors/audio_detector.py`, `detectors/fusion_detector.py`), and adaptive host runners (`pipelines/pipeline_a.py`, `pipelines/pipeline_b.py`). *[Confirm]*
+  - Developed the audio fall detection pipeline (`audio_fall_detection/train_audio_model.py`, `test_audio_mac.py`, `audio_model.pth`, `data/audio/`), late-fusion multimodal detector (`detectors/audio_detector.py`, `detectors/fusion_detector.py`), and adaptive host runners (`pipelines/pipeline_a.py`, `pipelines/pipeline_b.py`).
 - **IMU + PPG Modeling (Pipeline A):** 
-  - Implemented the HIFD IMU+PPG models, Nano adapter, and PPG streaming stack (`imu/with_ppg/`, `sensors/ppg_stream.py`). *[Confirm]*
+  - Implemented the HIFD IMU+PPG models, Nano adapter, and PPG streaming stack (`imu/with_ppg/`, `sensors/ppg_stream.py`).
 - **Sensor Streaming & Wearable Firmware:** 
-  - Built BLE/USB streaming interfaces (`sensors/imu_stream.py`, `sensors/audio_stream.py`) and Arduino Nano 33 BLE Sense Rev2 firmware (`wearable-node/wearable-node.ino`, `arduino/imu_ble.ino`). *[Confirm]*
+  - Built BLE/USB streaming interfaces (`sensors/imu_stream.py`, `sensors/audio_stream.py`) and Arduino Nano 33 BLE Sense Rev2 firmware (`wearable-node/wearable-node.ino`, `arduino/imu_ble.ino`).
 - **Controller & Reporting:** 
   - Co-designed the `A–F` pipeline controller (`controller.py`) and fault-injection framework (`fault_injection.py`), and contributed to the final web report (`docs/`) and presentations (`docs/slides/`).
 

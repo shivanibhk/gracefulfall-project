@@ -1,0 +1,3 @@
+host_timestamp,elapsed_sec,from_pipeline,to_pipeline,switch_reason,fault_active,fault_start_sec,fault_end_sec,ms_since_fault_start,ms_since_fault_end,imu_rate_hz,audio_rate_hz,ppg_rate_hz,ppg_quality
+2026-12-08T19:07:47.245255+00:00,1.403,None,UNAVAILABLE,None -> UNAVAILABLE,True,0.0,,1402.67,,0.0,0.0,0.0,0.0
+2026-12-08T19:07:48.877197+00:00,3.035,UNAVAILABLE,C,UNAVAILABLE -> C,True,0.0,,3034.83,,35.83,0.0,19.61,1.0

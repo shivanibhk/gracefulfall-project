@@ -657,7 +657,8 @@
           <li>Sub-window mid-run degradation (&lt;1.4 s) across all three fault classes with automatic recovery once sensors stabilize.</li>
           <li>PPG quality gating prevented Pipeline <code>A</code> from running on poor optical contact (<code>Q = 0.00</code>), seamlessly holding at <code>B</code>.</li>
           <li>Motion-signature gating suppressed false alerts even when neural confidence exceeded 0.80 without physical impact (e.g., <code>eval_switch_b_to_f</code> Window 3: <code>P(fused)=0.885, impact=False &rarr; alert=False</code>).</li>
-          <li>Offline fault-injection harness and 23 committed CSV traces allow full metric reproduction without hardware.</li>
+          <li>Offline fault-injection harness and over 23 committed CSV traces allow full metric reproduction without hardware for imu-only based pipelines.</li>
+          <li>Clear and graceful degradation, handling many possible cases, including sensor failure, BLE bandwidth limits, network limits, and compute constraints.</li>
         </ul>
       </div>
       <div class="card">
@@ -666,6 +667,8 @@
           <li><strong>Audio-only false positives:</strong> Pipeline <code>F</code> lacks IMU gating and triggered false alerts in <code>no_imu</code> runs; BLE audio delivery loss and reduced effective rate can also create domain shift from 16 kHz training data. Adding spectral/energy gating or multi-window confirmation would reduce FPs.</li>
           <li><strong>Cold-start spike:</strong> Window 1 of Pipelines <code>A</code>, <code>B</code>, and <code>F</code> incurs a 470&ndash;720 ms PyTorch/audio warmup; running a dummy inference pass at startup eliminates this.</li>
           <li><strong>On-device deployment &amp; labeled Pipeline A trials:</strong> Pipeline <code>D</code> (<code>tiny_model.h</code>) is trained (72.2% val acc) and exported to C++ with live BLE-disconnect handoff left for future firmware integration; Pipeline <code>A</code> runs verify health/latency gating and await labeled fall accuracy trials.</li>
+          <li><strong>Physical notifications of degredation:</strong> Future implementations would include some indicator (LEDs, alerts, etc) if system is running a degraded pipeline.</li>
+          <li><strong>Data collection for improved models:</strong> Our sensor integration proved not to be the best, as audio often hurt imu inference, so collecting custom combined IMU+audio+PPG data and training a model may lead to a more accuracte pipeline.</li>
         </ul>
       </div>
     </div>

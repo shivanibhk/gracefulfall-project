@@ -269,7 +269,7 @@ Run only selected scenarios when debugging:
 
 ```bash
 python -m tools.run_pipeline_a_scenarios \
-  --only baseline timed_ppg_outage timed_audio_outage \
+  --only baseline no_ppg timed_audio_outage \
   --duration 30 \
   --output-dir results
 ```
@@ -282,10 +282,16 @@ The evaluator now includes `<prefix>_*` runs by default:
 python evaluate_metrics.py
 ```
 
-To evaluate only Pipeline A:
+To evaluate only Pipeline A based on existing recorded runs:
 
 ```bash
 python evaluate_metrics.py 'pipeline_a_*'
+```
+
+To evaluate only the baseline Pipeline A:
+
+```bash
+python evaluate_metrics.py pipeline_a_baseline
 ```
 
 To evaluate the current no-PPG system:

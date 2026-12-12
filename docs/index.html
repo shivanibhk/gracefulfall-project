@@ -194,7 +194,7 @@
     .bar-chart { margin: 1.2rem 0; }
     .bar-row {
       display: grid;
-      grid-template-columns: 150px 1fr 85px;
+      grid-template-columns: 165px 1fr 85px;
       align-items: center;
       gap: 0.75rem;
       margin-bottom: 0.65rem;
@@ -211,6 +211,7 @@
       background: linear-gradient(90deg, #2563eb, #3b82f6);
       border-radius: 6px;
     }
+    .bar-fill.full { background: linear-gradient(90deg, #1e40af, #2563eb); }
     .bar-fill.fast { background: linear-gradient(90deg, #059669, #10b981); }
     .bar-fill.mid { background: linear-gradient(90deg, #0284c7, #38bdf8); }
 
@@ -243,7 +244,7 @@
     footer a { color: var(--accent); }
     @media (max-width: 640px) {
       section { padding: 1.35rem 1.15rem; }
-      .bar-row { grid-template-columns: 110px 1fr 70px; }
+      .bar-row { grid-template-columns: 120px 1fr 70px; }
     }
   </style>
 </head>
@@ -294,20 +295,20 @@
     </p>
     <div class="kpi-grid">
       <div class="kpi">
-        <div class="val">~20&times;</div>
-        <div class="label">Compute reduction from Pipeline B (9.59 ms) to E (0.47 ms)</div>
+        <div class="val">~25&times;</div>
+        <div class="label">Compute reduction from Pipeline A (11.77 ms) to E (0.47 ms); ~22&times; from B</div>
       </div>
       <div class="kpi">
         <div class="val">194 ms</div>
-        <div class="label">Fastest live degradation switch (B &rarr; C on audio loss)</div>
+        <div class="label">Fastest live mid-run degradation switch (B &rarr; C on audio loss)</div>
       </div>
       <div class="kpi">
         <div class="val">1.36 s</div>
-        <div class="label">Median end-to-end fall latency (impact peak &rarr; alert)</div>
+        <div class="label">Median end-to-end fall latency (impact peak &rarr; alert, N=9)</div>
       </div>
       <div class="kpi">
-        <div class="val">4 / 4</div>
-        <div class="label">Fault-injection hierarchy scenarios passed offline</div>
+        <div class="val">23 Runs</div>
+        <div class="label">Live hardware traces evaluated across Pipelines A&ndash;F (+ 4/4 offline tests)</div>
       </div>
     </div>
   </section>
@@ -322,10 +323,10 @@
     </p>
     <p>
       In embedded cyber-physical systems, real-world faults are the norm: BLE links suffer bursty packet drops,
-      microphones stall or saturate, and edge hosts experience transient resource limits. Our contribution is a
-      <strong>health-aware runtime adaptation layer</strong> that measures windowed sensor rates in real time and
-      transitions seamlessly across heterogeneous neural and heuristic pipelines, preserving fall detection with
-      bounded switching delay rather than failing silently.
+      microphones stall or saturate, PPG contact degrades, and edge hosts experience transient resource limits.
+      Our contribution is a <strong>health-aware runtime adaptation layer</strong> that measures windowed sensor rates
+      and PPG quality in real time and transitions seamlessly across heterogeneous neural and heuristic pipelines,
+      preserving fall detection with bounded switching delay rather than failing silently.
     </p>
   </section>
 
@@ -333,14 +334,13 @@
     <h2>3. System Architecture &amp; Pipeline Hierarchy</h2>
     <p>
       An <strong>Arduino Nano 33 BLE Sense Rev2</strong> streams 3-axis accelerometer data, MAX30101 PPG data,
-      and PDM microphone audio to a Mac host over BLE notifications. The IMU is typically delivered at approximately
+      and PDM microphone audio to a Mac host. The IMU is typically delivered at approximately
       35–40 Hz, PPG at approximately 18–20 Hz, and audio at approximately 9–15 kHz. A sliding-window
-      <code>RollingRateTracker</code> and sensor-specific health monitors track stream availability, rate, and
-      PPG quality before routing each 3-second detection window to the highest-capability feasible pipeline.
+      <code>RollingRateTracker</code> (1.5 s window) and sensor-specific health monitors track stream availability,
+      rate, and PPG signal quality before routing each 3-second detection window to the highest-capability feasible pipeline.
     </p>
 
-            <pre class="arch-box">
-Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_a.py)
+<pre class="arch-box">Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_a.py)
 ┌─────────────────────────────┐   BLE (~37 Hz)    ┌─────────────────────────────────────────┐
 │ BMI270 IMU ─────────────────┼──────────────────►│ BLEHealthMonitor + RollingRateTracker   │
 │ MAX30101 PPG ───────────────┼──────────────────►│ PPG health + quality tracking           │
@@ -351,8 +351,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
                                                   │          ├── C: IMU-Only 1D CNN         │
                                                   │          ├── E: Rate-Invariant Heur.    │
                                                   │          └── F: Audio-Only CNN          │
-                                                  └─────────────────────────────────────────┘
-    </div>
+                                                  └─────────────────────────────────────────┘</pre>
 
     <h3>Tiered Pipeline Definitions</h3>
     <table>
@@ -370,8 +369,8 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
           <td><strong>A (<code>full_mac</code>)</strong></td>
           <td>IMU + Audio + PPG</td>
           <td>Mac</td>
-          <td>Multimodal fusion + cardiac context</td>
-          <td><span class="pill pill-ok">Hardware-Tested</span></td>
+          <td>HIFD IMU+PPG (<code>NanoHIFDAdapter</code>) + Audio CNN late fusion + impact gate</td>
+          <td><span class="pill pill-ok">Implemented; live smoke-tested</span></td>
         </tr>
         <tr>
           <td><strong>B (<code>imu_audio_mac</code>)</strong></td>
@@ -416,34 +415,34 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
       <thead>
         <tr>
           <th>Pipeline</th>
-          <th>Entry condition</th>
-          <th>Leave condition</th>
+          <th>Entry Condition</th>
+          <th>Leave Condition</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong>A</strong></td>
-          <td>IMU ≥33 Hz, audio ≥9,000 Hz, PPG ≥17 Hz, quality ≥0.35</td>
+          <td>IMU &ge;33 Hz, audio &ge;9,000 Hz, PPG &ge;17 Hz, quality &ge;0.35</td>
           <td>IMU &lt;30 Hz, audio &lt;7,500 Hz, PPG &lt;15 Hz, or quality &lt;0.25</td>
         </tr>
         <tr>
           <td><strong>B</strong></td>
-          <td>IMU ≥30 Hz and audio ≥8,500 Hz</td>
+          <td>IMU &ge;30 Hz and audio &ge;8,500 Hz</td>
           <td>IMU &lt;25 Hz or audio &lt;7,500 Hz</td>
         </tr>
         <tr>
           <td><strong>C</strong></td>
-          <td>IMU ≥25 Hz</td>
+          <td>IMU &ge;25 Hz</td>
           <td>IMU &lt;23 Hz</td>
         </tr>
         <tr>
           <td><strong>E</strong></td>
-          <td>IMU ≥5 Hz</td>
+          <td>IMU &ge;5 Hz</td>
           <td>IMU &lt;4 Hz</td>
         </tr>
         <tr>
           <td><strong>F</strong></td>
-          <td>Audio ≥8,500 Hz</td>
+          <td>Audio &ge;8,500 Hz</td>
           <td>Audio &lt;7,500 Hz</td>
         </tr>
       </tbody>
@@ -456,7 +455,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
 
     <div class="note">
       <strong>Key Design Insight — Motion-Signature Gating &amp; Staged Switching:</strong>
-      Pipelines <code>B</code> and <code>C</code> pair neural probabilities with a physical impact check
+      Pipelines <code>A</code>, <code>B</code>, and <code>C</code> pair neural probabilities with a physical impact check
       (<code>impact=True</code>), preventing high-confidence false alerts when no impact occurs. Because
       <code>RollingRateTracker</code> averages over 1.5 s, a complete IMU disconnect degrades smoothly
       (<code>B &rarr; E &rarr; F</code>) with zero blind gaps during transient BLE dropouts.
@@ -466,53 +465,65 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
   <section id="evaluation">
     <h2>4. Evaluation Setup &amp; Experimental Conditions</h2>
     <p>
-      We evaluated GracefulFall across <strong>9 live hardware runs</strong> (<code>results/eval_switch_*</code> and
-      <code>results/phase3_*</code>) on an Apple Silicon MacBook Pro connected to the Nano 33 BLE Sense Rev2, plus
-      an offline fault-injection verification suite (<code>tools/test_fault_injection.py</code>). The nine formal
-      benchmark runs evaluate Pipelines B–F; Pipeline A additionally has a live baseline smoke test with raw IMU,
-      PPG, inference, and switching CSV logs.
+      We evaluated GracefulFall across <strong>23 live hardware runs</strong> on an Apple Silicon MacBook Pro connected
+      to the Nano 33 BLE Sense Rev2, plus an offline fault-injection verification suite
+      (<code>tools/test_fault_injection.py</code>):
     </p>
     <ul>
-      <li><strong>Mid-run timed fault injection (40 s trials, fault active 12–26 s):</strong>
+      <li><strong>Pipelines B&ndash;F Switching &amp; Steady-State Benchmarks (9 runs):</strong>
+        6 steady-state fault runs (<code>results/phase3_*</code>) and 3 mid-run timed fault-injection trials
+        (<code>results/eval_switch_*</code>, 40 s each, fault active 12&ndash;26 s):
         (1) <code>--disable-audio</code> (<code>B &rarr; C &rarr; B</code>),
         (2) <code>--imu-drop-every 3</code> simulating 33% BLE packet loss (<code>B &rarr; E &rarr; B</code>), and
         (3) <code>--disable-imu</code> simulating complete BLE outage (<code>B &rarr; E &rarr; F &rarr; E &rarr; B</code>).
       </li>
+      <li><strong>Pipeline A Multimodal &amp; PPG Fault Benchmarks (14 runs):</strong>
+        Baseline and sensor-fault runs (<code>results/pipeline_a_*</code>) covering <code>no_ppg</code>,
+        <code>ppg_drop_every_2</code>, <code>no_audio</code>, <code>audio_drop_every_2</code>,
+        <code>imu_drop_every_3</code>, <code>no_imu</code>, and low-PPG-quality conditions.
+      </li>
       <li><strong>Metrics logged per window:</strong> inference latency (ms), fault-start to pipeline-switch delay (ms),
-        fault-end to recovery delay (ms), live IMU/audio/PPG sample rates (Hz), and end-to-end fall latency from
-        accelerometer impact peak (&ge;1.8 g) to alert emission.</li>
+        fault-end to recovery delay (ms), live IMU/audio/PPG sample rates (Hz), PPG quality, and end-to-end fall latency
+        from accelerometer impact peak (&ge;1.8 g) to alert emission.
+      </li>
     </ul>
   </section>
 
   <section id="results">
     <h2>5. Main Results</h2>
 
-    <h3>A. Steady-State Inference Latency by Pipeline</h3>
+    <h3>A. Steady-State Inference Latency by Pipeline (23 Runs, 114 Windows)</h3>
     <p>
-      Audio feature extraction and CNN inference dominate host compute (~90% of Pipeline <code>B</code>). Degrading
-      from <code>B</code> to <code>C</code> reduces median inference time by <strong>6.6&times;</strong>, and degrading
-      to <code>E</code> reduces it by <strong>20.4&times;</strong>.
+      Audio feature extraction and CNN inference dominate host compute (~80&ndash;90% of Pipelines <code>A</code> and
+      <code>B</code>). Degrading from <code>A</code> (11.77 ms) or <code>B</code> (10.21 ms) to <code>C</code> (1.65 ms)
+      reduces median inference time by <strong>6.2&ndash;7.1&times;</strong>, and degrading to <code>E</code> (0.47 ms)
+      reduces compute by <strong>21.7&ndash;25.0&times;</strong>.
     </p>
 
     <div class="bar-chart">
       <div class="bar-row">
-        <div><strong>Pipeline B</strong> (Fusion)</div>
-        <div class="bar-track"><div class="bar-fill" style="width: 96%;"></div></div>
+        <div><strong>Pipeline A</strong> (IMU+Aud+PPG)</div>
+        <div class="bar-track"><div class="bar-fill full" style="width: 98%;"></div></div>
+        <div><strong>11.77 ms</strong></div>
+      </div>
+      <div class="bar-row">
+        <div><strong>Pipeline B</strong> (IMU+Audio)</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 85%;"></div></div>
+        <div><strong>10.21 ms</strong></div>
+      </div>
+      <div class="bar-row">
+        <div><strong>Pipeline F</strong> (Audio CNN)</div>
+        <div class="bar-track"><div class="bar-fill" style="width: 80%;"></div></div>
         <div><strong>9.59 ms</strong></div>
       </div>
       <div class="bar-row">
-        <div><strong>Pipeline F</strong> (Audio)</div>
-        <div class="bar-track"><div class="bar-fill" style="width: 90%;"></div></div>
-        <div><strong>8.97 ms</strong></div>
-      </div>
-      <div class="bar-row">
         <div><strong>Pipeline C</strong> (IMU CNN)</div>
-        <div class="bar-track"><div class="bar-fill mid" style="width: 15%;"></div></div>
-        <div><strong>1.46 ms</strong></div>
+        <div class="bar-track"><div class="bar-fill mid" style="width: 14%;"></div></div>
+        <div><strong>1.65 ms</strong></div>
       </div>
       <div class="bar-row">
         <div><strong>Pipeline E</strong> (Threshold)</div>
-        <div class="bar-track"><div class="bar-fill fast" style="width: 5%;"></div></div>
+        <div class="bar-track"><div class="bar-fill fast" style="width: 4%;"></div></div>
         <div><strong>0.47 ms</strong></div>
       </div>
     </div>
@@ -522,43 +533,57 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
         <tr>
           <th>Pipeline</th>
           <th>Windows (N)</th>
+          <th>Mean (ms)</th>
           <th>Median (ms)</th>
-          <th>Min (ms)</th>
           <th>P95 (ms)</th>
+          <th>Min / Max (ms)</th>
           <th>Notes</th>
         </tr>
       </thead>
       <tbody>
         <tr>
+          <td><strong>A</strong> (IMU + Audio + PPG)</td>
+          <td>15</td>
+          <td>44.86</td>
+          <td><strong>11.77</strong></td>
+          <td>171.30*</td>
+          <td>7.29 / 489.23</td>
+          <td>*One-time PyTorch/audio cold start; steady-state ~11.8 ms</td>
+        </tr>
+        <tr>
           <td><strong>B</strong> (IMU + Audio CNN)</td>
-          <td>21</td>
-          <td><strong>9.59</strong></td>
-          <td>5.71</td>
-          <td>696.48*</td>
-          <td>*One-time ~700 ms cold start on Window 1; steady-state ~9.6 ms</td>
+          <td>50</td>
+          <td>127.09</td>
+          <td><strong>10.21</strong></td>
+          <td>620.38*</td>
+          <td>5.71 / 722.09</td>
+          <td>*One-time ~700 ms cold start on Window 1; steady-state ~10.2 ms</td>
         </tr>
         <tr>
           <td><strong>C</strong> (IMU-only CNN)</td>
-          <td>5</td>
-          <td><strong>1.46</strong></td>
-          <td>1.15</td>
-          <td>1.53</td>
-          <td>6.6&times; faster than B</td>
+          <td>31</td>
+          <td>2.70</td>
+          <td><strong>1.65</strong></td>
+          <td>7.19</td>
+          <td>0.94 / 16.25</td>
+          <td>6.2&times; faster than B (7.1&times; faster than A)</td>
         </tr>
         <tr>
           <td><strong>E</strong> (Threshold Fallback)</td>
           <td>5</td>
+          <td>0.47</td>
           <td><strong>0.47</strong></td>
-          <td>0.37</td>
           <td>0.53</td>
-          <td>20.4&times; faster than B; zero ML dependencies</td>
+          <td>0.37 / 0.54</td>
+          <td>25.0&times; faster than A (21.7&times; faster than B); zero ML</td>
         </tr>
         <tr>
           <td><strong>F</strong> (Audio-only CNN)</td>
-          <td>5</td>
-          <td><strong>8.97</strong></td>
-          <td>7.54</td>
-          <td>10.23</td>
+          <td>13</td>
+          <td>44.88</td>
+          <td><strong>9.59</strong></td>
+          <td>195.23*</td>
+          <td>6.36 / 472.17</td>
           <td>Confirms audio branch accounts for ~90% of B's compute</td>
         </tr>
       </tbody>
@@ -605,7 +630,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
       Across <strong>N = 9</strong> IMU-backed fall alerts spanning Pipelines <code>B</code>, <code>C</code>, and
       <code>E</code> (peak accelerations 1.92&ndash;6.60 g), end-to-end detection latency averaged
       <strong>1.385 s</strong> (median <strong>1.362 s</strong>, min <strong>0.106 s</strong>, max
-      <strong>2.887 s</strong>). Because inference takes &lt;10 ms, end-to-end responsiveness is dominated almost
+      <strong>2.887 s</strong>). Because inference takes &lt;12 ms, end-to-end responsiveness is dominated almost
       entirely by where the physical impact falls within the 3-second sliding window.
     </p>
 
@@ -625,17 +650,18 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
       <div class="card">
         <h3>What Worked Well</h3>
         <ul>
-          <li>Sub-window degradation (&lt;1.4 s) across all three fault classes with automatic recovery once sensors stabilize.</li>
+          <li>Sub-window mid-run degradation (&lt;1.4 s) across all three fault classes with automatic recovery once sensors stabilize.</li>
+          <li>PPG quality gating prevented Pipeline <code>A</code> from running on poor optical contact (<code>Q = 0.00</code>), seamlessly holding at <code>B</code>.</li>
           <li>Motion-signature gating suppressed false alerts even when neural confidence exceeded 0.80 without physical impact (e.g., <code>eval_switch_b_to_f</code> Window 3: <code>P(fused)=0.885, impact=False &rarr; alert=False</code>).</li>
-          <li>Offline fault-injection harness and CSV metric extraction allow full verification without hardware.</li>
+          <li>Offline fault-injection harness and 23 committed CSV traces allow full metric reproduction without hardware.</li>
         </ul>
       </div>
       <div class="card">
         <h3>Limitations &amp; Future Work</h3>
         <ul>
-          <li><strong>Audio-only false positives:</strong> Pipeline <code>F</code> lacks IMU gating and triggered 1 false positive during the IMU-outage run; BLE audio delivery loss and reduced effective rate can also create domain shift from the 16 kHz training data. Adding spectral/energy gating or multi-window confirmation would reduce FPs.</li>
-          <li><strong>Cold-start spike:</strong> Window 1 of Pipeline <code>B</code> incurs a ~700 ms PyTorch warmup; running a dummy inference pass at startup eliminates this.</li>
-          <li><strong>On-device deployment:</strong> Pipeline <code>D</code> (<code>tiny_model.h</code>) is trained and exported to C++, with live BLE-disconnect handoff on the Nano left for future firmware integration.</li>
+          <li><strong>Audio-only false positives:</strong> Pipeline <code>F</code> lacks IMU gating and triggered false alerts in <code>no_imu</code> runs; BLE audio delivery loss and reduced effective rate can also create domain shift from 16 kHz training data. Adding spectral/energy gating or multi-window confirmation would reduce FPs.</li>
+          <li><strong>Cold-start spike:</strong> Window 1 of Pipelines <code>A</code>, <code>B</code>, and <code>F</code> incurs a 470&ndash;720 ms PyTorch/audio warmup; running a dummy inference pass at startup eliminates this.</li>
+          <li><strong>On-device deployment &amp; labeled Pipeline A trials:</strong> Pipeline <code>D</code> (<code>tiny_model.h</code>) is trained (72.2% val acc) and exported to C++ with live BLE-disconnect handoff left for future firmware integration; Pipeline <code>A</code> runs verify health/latency gating and await labeled fall accuracy trials.</li>
         </ul>
       </div>
     </div>

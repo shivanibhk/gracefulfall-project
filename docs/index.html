@@ -286,7 +286,7 @@
     <p>
       Most wearable fall-detection systems rely on a single fixed sensing pipeline: if the microphone disconnects,
       Bluetooth lags, or a companion device drops out, detection stops completely. <strong>GracefulFall</strong> solves
-      this by continuously monitoring live IMU and audio stream health and dynamically switching across a hierarchy of
+      this by continuously monitoring live IMU, audio, and PPG stream health and dynamically switching across a hierarchy of
       fall-detection pipelines—from multimodal neural fusion down to rate-invariant threshold heuristics, audio-only
       inference, and an exported on-device microcontroller model.
     </p>
@@ -330,20 +330,23 @@
   <section id="architecture">
     <h2>3. System Architecture &amp; Pipeline Hierarchy</h2>
     <p>
-      An <strong>Arduino Nano 33 BLE Sense Rev2</strong> streams 3-axis accelerometer data over BLE (~35–40 Hz) and
-      PDM microphone audio over USB (~9–15 kHz) to a Mac host. A sliding-window <code>RollingRateTracker</code>
-      (1.5 s window) monitors stream health and routes each 3-second detection window to the highest-capability
-      feasible pipeline.
+      An <strong>Arduino Nano 33 BLE Sense Rev2</strong> streams 3-axis accelerometer data, MAX30101 PPG data,
+      and PDM microphone audio to a Mac host over BLE notifications. The IMU is typically delivered at approximately
+      35–40 Hz, PPG at approximately 18–20 Hz, and audio at approximately 9–15 kHz. A sliding-window
+      <code>RollingRateTracker</code> and sensor-specific health monitors track stream availability, rate, and
+      PPG quality before routing each 3-second detection window to the highest-capability feasible pipeline.
     </p>
 
-    <div class="arch-box">
-Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_b.py)
+            <div class="arch-box">
+Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_a.py)
 ┌─────────────────────────────┐   BLE (~37 Hz)    ┌─────────────────────────────────────────┐
 │ BMI270 IMU ─────────────────┼──────────────────►│ BLEHealthMonitor + RollingRateTracker   │
-│ PDM Mic    ─────────────────┼── USB (~9.5 kHz)─►│ AudioHealthMonitor                      │
-│ On-Device Fallback (Pipe D) │                   │   └──► Runtime Controller (B/C/E/F)     │
-│  arduino/tiny_model.h       │                   │          ├── B: IMU+Audio Fusion CNN    │
-└─────────────────────────────┘                   │          ├── C: IMU-Only 1D CNN         │
+│ MAX30101 PPG ───────────────┼──────────────────►│ PPG health + quality tracking           │
+│ PDM Mic    ─────────────────┼ BLE (~9.5 kHz) ──►│ AudioHealthMonitor                      │
+│ On-Device Fallback (Pipe D) │                   │   └──► Runtime Controller (A/B/C/E/F)   │
+│  arduino/tiny_model.h       │                   │          ├── A: IMU+Audio+PPG Fusion    │
+└─────────────────────────────┘                   │          ├── B: IMU+Audio Fusion CNN    │
+                                                  │          ├── C: IMU-Only 1D CNN         │
                                                   │          ├── E: Rate-Invariant Heur.    │
                                                   │          └── F: Audio-Only CNN          │
                                                   └─────────────────────────────────────────┘
@@ -366,7 +369,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
           <td>IMU + Audio + PPG</td>
           <td>Mac</td>
           <td>Multimodal fusion + cardiac context</td>
-          <td><span class="pill pill-warn">Planned</span></td>
+          <td><span class="pill pill-ok">Implemented; live smoke-tested</span></td>
         </tr>
         <tr>
           <td><strong>B (<code>imu_audio_mac</code>)</strong></td>
@@ -386,7 +389,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
           <td><strong>D (<code>local_imu</code>)</strong></td>
           <td>IMU</td>
           <td>Nano 33 BLE</td>
-          <td>Exported Tiny MLP (<code>arduino/tiny_model.h</code>, 71.7% SisFall val acc)</td>
+          <td>Exported Tiny MLP (<code>arduino/tiny_model.h</code>, 72.7% SisFall val acc)</td>
           <td><span class="pill pill-ok">Exported &amp; Offline-Tested</span></td>
         </tr>
         <tr>
@@ -397,7 +400,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
           <td><span class="pill pill-ok">Hardware-Tested</span></td>
         </tr>
         <tr>
-          <td><strong>F (<code>audio_mac</code>)</strong></td>
+          <td><strong>F (<code>audio_ble</code>)</strong></td>
           <td>Audio</td>
           <td>Mac</td>
           <td>Audio CNN (<code>audio_model.pth</code>)</td>
@@ -405,6 +408,49 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
         </tr>
       </tbody>
     </table>
+
+    <h3>Current Health-Admission Thresholds</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Pipeline</th>
+          <th>Entry condition</th>
+          <th>Leave condition</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>A</strong></td>
+          <td>IMU ≥33 Hz, audio ≥9,000 Hz, PPG ≥17 Hz, quality ≥0.35</td>
+          <td>IMU &lt;30 Hz, audio &lt;7,500 Hz, PPG &lt;15 Hz, or quality &lt;0.25</td>
+        </tr>
+        <tr>
+          <td><strong>B</strong></td>
+          <td>IMU ≥30 Hz and audio ≥8,500 Hz</td>
+          <td>IMU &lt;25 Hz or audio &lt;7,500 Hz</td>
+        </tr>
+        <tr>
+          <td><strong>C</strong></td>
+          <td>IMU ≥25 Hz</td>
+          <td>IMU &lt;23 Hz</td>
+        </tr>
+        <tr>
+          <td><strong>E</strong></td>
+          <td>IMU ≥5 Hz</td>
+          <td>IMU &lt;4 Hz</td>
+        </tr>
+        <tr>
+          <td><strong>F</strong></td>
+          <td>Audio ≥8,500 Hz</td>
+          <td>Audio &lt;7,500 Hz</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p class="note">
+      The controller uses a 1.0 s entry dwell and a 1.5 s exit dwell to reduce switching caused by short-lived rate
+      fluctuations. Pipeline D is exported and offline-tested; live automatic BLE-disconnect handoff remains future work.
+    </p>
 
     <div class="note">
       <strong>Key Design Insight — Motion-Signature Gating &amp; Staged Switching:</strong>
@@ -420,7 +466,9 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
     <p>
       We evaluated GracefulFall across <strong>9 live hardware runs</strong> (<code>results/eval_switch_*</code> and
       <code>results/phase3_*</code>) on an Apple Silicon MacBook Pro connected to the Nano 33 BLE Sense Rev2, plus
-      an offline fault-injection verification suite (<code>tools/test_fault_injection.py</code>).
+      an offline fault-injection verification suite (<code>tools/test_fault_injection.py</code>). The nine formal
+      benchmark runs evaluate Pipelines B–F; Pipeline A additionally has a live baseline smoke test with raw IMU,
+      PPG, inference, and switching CSV logs.
     </p>
     <ul>
       <li><strong>Mid-run timed fault injection (40 s trials, fault active 12–26 s):</strong>
@@ -429,7 +477,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
         (3) <code>--disable-imu</code> simulating complete BLE outage (<code>B &rarr; E &rarr; F &rarr; E &rarr; B</code>).
       </li>
       <li><strong>Metrics logged per window:</strong> inference latency (ms), fault-start to pipeline-switch delay (ms),
-        fault-end to recovery delay (ms), live IMU/audio sample rates (Hz), and end-to-end fall latency from
+        fault-end to recovery delay (ms), live IMU/audio/PPG sample rates (Hz), and end-to-end fall latency from
         accelerometer impact peak (&ge;1.8 g) to alert emission.</li>
     </ul>
   </section>
@@ -558,6 +606,15 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
       <strong>2.887 s</strong>). Because inference takes &lt;10 ms, end-to-end responsiveness is dominated almost
       entirely by where the physical impact falls within the 3-second sliding window.
     </p>
+
+    <h3>D. Pipeline A Baseline Smoke Test</h3>
+    <p>
+      The committed <code>results/pipeline_a_baseline_*</code> traces show Pipeline A being admitted after PPG quality
+      warmed up. The run initially selected Pipeline B and then switched to A at approximately 9.6 s. During the A
+      windows, the observed rates were approximately IMU 34.8–36.7 Hz, PPG 17.8–18.9 Hz, and BLE audio 9.99–11.76 kHz.
+      This confirms execution and health gating, but it is not a formal accuracy result because the recording has no
+      labeled fall timeline.
+    </p>
   </section>
 
   <section id="limitations">
@@ -574,7 +631,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
       <div class="card">
         <h3>Limitations &amp; Future Work</h3>
         <ul>
-          <li><strong>Audio-only false positives:</strong> Pipeline <code>F</code> lacks IMU gating and triggered 1 false positive during the IMU-outage run; adding spectral/energy gating or multi-window confirmation would reduce FPs.</li>
+          <li><strong>Audio-only false positives:</strong> Pipeline <code>F</code> lacks IMU gating and triggered 1 false positive during the IMU-outage run; BLE audio delivery loss and reduced effective rate can also create domain shift from the 16 kHz training data. Adding spectral/energy gating or multi-window confirmation would reduce FPs.</li>
           <li><strong>Cold-start spike:</strong> Window 1 of Pipeline <code>B</code> incurs a ~700 ms PyTorch warmup; running a dummy inference pass at startup eliminates this.</li>
           <li><strong>On-device deployment:</strong> Pipeline <code>D</code> (<code>tiny_model.h</code>) is trained and exported to C++, with live BLE-disconnect handoff on the Nano left for future firmware integration.</li>
         </ul>
@@ -589,15 +646,25 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
         <h3>Shivani Hukkeri</h3>
         <ul>
           <li>Implemented and standardized degraded pipelines <code>C</code>, <code>E</code>, and <code>F</code> with live BLE and audio staleness monitors.</li>
-          <li>Trained and exported Pipeline <code>D</code> Tiny MLP to C++ (<code>arduino/tiny_model.h</code>, 71.7% SisFall val acc).</li>
+          <li>Trained and exported Pipeline <code>D</code> Tiny MLP to C++ (<code>arduino/tiny_model.h</code>, 72.7% SisFall val acc).</li>
           <li>Integrated Pipeline <code>E</code> fallback, mid-run fault injection, and switch/recovery latency logging into <code>pipeline_b.py</code>.</li>
           <li>Built <code>tools/test_fault_injection.py</code>, <code>evaluate_metrics.py</code>, live switching benchmarks, and this final web report.</li>
         </ul>
       </div>
-      <div class="card">
+            <div class="card">
         <h3>Gul Nayab</h3>
         <ul>
-          <li><em>[TODO: Add Gul Nayab's specific contributions before final submission.]</em></li>
+          <li>
+            Implemented the HIFD IMU+PPG and SAFE audio fall-detection, developing Pipelines <code>A</code>, <code>B</code>,
+            and <code>F</code>.
+          </li>
+          <li>
+            Converted microphone streaming from USB serial to BLE notifications, including the firmware audio packet format, 
+            IMA ADPCM encoding, and Python-side decoding, alongside binary IMU/PPG packets, and shared runtime functions.
+          </li>
+          <li>
+            Designed <code>controller.py</code>, the <code>A–F</code> graceful pipeline switching, sensor-health thresholds, and <code>fault-injection.py</code>.
+          </li>
         </ul>
       </div>
     </div>
@@ -610,13 +677,10 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
       <li>
         <strong>Midterm Checkpoint Presentation (Fall 2026):</strong>
         <a href="slides/P06_Checkpoint_Presentation.pdf">PDF</a> &middot;
-        <!-- <a href="slides/midterm-checkpoint.pptx">PPTX Source</a> -->
       </li>
       <li>
         <strong>Final Presentation (Fall 2026):</strong>
         <a href="slides/P06_Final_Presentation.pdf">PDF</a> &middot;
-        <!-- <a href="slides/final-presentation.pptx">PPTX Source</a> -->
-        <em>(Upload before final submission)</em>
       </li>
     </ul>
 
@@ -628,10 +692,41 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
       <li><a href="https://github.com/shivanibhk/gracefulfall-project/tree/main/results">Committed Evaluation Traces (results/)</a></li>
     </ul>
 
-    <h3>References</h3>
+        <h3>References</h3>
     <ul>
-      <li>Sucerquia, A., L&oacute;pez, J. D., &amp; Vargas-Bonilla, J. F. (2017). <em>SisFall: A Fall and Movement Dataset.</em> Sensors, 17(1), 198.</li>
-      <li>Arduino Nano 33 BLE Sense Rev2 Documentation (BMI270 IMU &amp; MP34DT06JTR PDM Microphone).</li>
+      <li>
+        Sucerquia, A., L&oacute;pez, J. D., &amp; Vargas-Bonilla, J. F. (2017).
+        <em>SisFall: A Fall and Movement Dataset.</em>
+        Sensors, 17(1), 198.
+      </li>
+
+      <li>
+        <a href="https://learn.sparkfun.com/tutorials/sparkfun-pulse-oximeter-and-heart-rate-monitor-hookup-guide">
+          SparkFun Pulse Oximeter and Heart Rate Monitor Hookup Guide
+        </a>.
+        Documentation for the MAX30101 pulse-oximeter and heart-rate sensor and MAX32664 biometric hub.
+      </li>
+
+      <li>
+        Antony Garcia, Xinming Huang, SAFE: Sound Analysis for Fall Event detection using machine learning, 
+        Smart Health, Volume 35, 2025, 100539, ISSN 2352-6483, <a href="https://doi.org/10.1016/j.smhl.2024.100539">https://doi.org/10.1016/j.smhl.2024.100539.</a>
+
+      </li>
+
+      <li>
+        <a href="https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&amp;arnumber=8970371">
+          Cluster-Analysis-Based User-Adaptive Fall Detection Using Fusion of Heart Rate Sensor
+          and Accelerometer in a Wearable Device
+        </a>.
+        IEEE Access, 2020.
+      </li>
+
+      <li>
+        <a href="https://docs.arduino.cc/hardware/nano-33-ble-sense-rev2/">
+          Arduino Nano 33 BLE Sense Rev2 Documentation
+        </a>
+        (BMI270 IMU, MAX30101 PPG sensor, and MP34DT06JTR PDM microphone).
+      </li>
     </ul>
   </section>
 

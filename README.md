@@ -18,19 +18,20 @@ Wearable fall detectors typically assume continuous, high-rate sensor streams an
 
 | Pipeline | $N$ | Mean (ms) | Median (ms) | P95 (ms) | Min (ms) | Max (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **B** (IMU + Audio CNN) | 21 | 108.16 | 9.59 | 696.48 | 5.71 | 722.09 |
-| **C** (IMU CNN) | 5 | 1.41 | 1.46 | 1.53 | 1.15 | 1.54 |
+| **A** (IMU + Audio + PPG) | 15 | 44.86 | 11.77 | 171.30 | 7.29 | 489.23 |
+| **B** (IMU + Audio CNN) | 50 | 127.09 | 10.21 | 620.38 | 5.71 | 722.09 |
+| **C** (IMU CNN) | 31 | 2.70 | 1.65 | 7.19 | 0.94 | 16.25 |
 | **E** (IMU Threshold) | 5 | 0.47 | 0.47 | 0.53 | 0.37 | 0.54 |
-| **F** (Audio CNN) | 5 | 9.09 | 8.97 | 10.23 | 7.54 | 10.39 |
+| **F** (Audio CNN) | 13 | 44.88 | 9.59 | 195.23 | 6.36 | 472.17 |
 
 ## Implemented Scope & Limitations
 
 | Pipeline | Sensors | Execution | Method | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **A (`full_mac`)** | IMU + Audio + PPG | Mac | HIFD IMU+PPG (`NanoHIFDAdapter`) + Audio CNN late fusion + motion-signature gate | **Implemented (`pipelines/pipeline_a.py`, `imu/with_ppg/`); live benchmarks cover B–F** |
+| **A (`full_mac`)** | IMU + Audio + PPG | Mac | HIFD IMU+PPG (`NanoHIFDAdapter`) + Audio CNN late fusion + motion-signature gate | **Implemented; live smoke-tested** |
 | **B (`imu_audio_mac`)** | IMU + Audio | Mac | Late-fusion IMU+Audio CNN + motion-signature gate | **Implemented & hardware-tested** |
 | **C (`imu_mac`)** | IMU | Mac | 1D CNN (`imu/sisfall_heavy_model.pth`) + motion-signature gate | **Implemented & hardware-tested** |
-| **D (`local_imu`)** | IMU | Nano 33 BLE | Exported Tiny MLP (`arduino/tiny_model.h`, 6→16→1, 72.7% val acc) | **Trained & exported; offline-tested** |
+| **D (`local_imu`)** | IMU | Nano 33 BLE | Exported Tiny MLP (`arduino/tiny_model.h`, 6→16→1, 72.2% val acc) | **Trained & exported; offline-tested** |
 | **E (`imu_threshold`)** | IMU | Mac / Nano | Rate-invariant motion-signature heuristic | **Implemented & hardware-tested** |
 | **F (`audio_mac`)** | Audio | Mac | Audio CNN (`audio_fall_detection/audio_model.pth`) | **Implemented & hardware-tested** |
 

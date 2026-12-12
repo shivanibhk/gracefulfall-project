@@ -187,6 +187,8 @@
       font-size: 0.85rem;
       overflow-x: auto;
       line-height: 1.5;
+      white-space: pre;
+      margin: 1rem 0;
     }
 
     .bar-chart { margin: 1.2rem 0; }
@@ -337,7 +339,7 @@
       PPG quality before routing each 3-second detection window to the highest-capability feasible pipeline.
     </p>
 
-            <div class="arch-box">
+            <pre class="arch-box">
 Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_a.py)
 ┌─────────────────────────────┐   BLE (~37 Hz)    ┌─────────────────────────────────────────┐
 │ BMI270 IMU ─────────────────┼──────────────────►│ BLEHealthMonitor + RollingRateTracker   │
@@ -369,7 +371,7 @@ Arduino Nano 33 BLE Sense Rev2                     Mac Host (pipelines/pipeline_
           <td>IMU + Audio + PPG</td>
           <td>Mac</td>
           <td>Multimodal fusion + cardiac context</td>
-          <td><span class="pill pill-ok">Implemented; live smoke-tested</span></td>
+          <td><span class="pill pill-ok">Hardware-Tested</span></td>
         </tr>
         <tr>
           <td><strong>B (<code>imu_audio_mac</code>)</strong></td>

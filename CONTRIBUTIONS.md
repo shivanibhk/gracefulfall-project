@@ -18,10 +18,14 @@
   - Developed the audio fall detection pipeline (`audio_fall_detection/train_audio_model.py`, `test_audio_mac.py`, `audio_model.pth`, `data/audio/`), late-fusion multimodal detector (`detectors/audio_detector.py`, `detectors/fusion_detector.py`), and adaptive host runners (`pipelines/pipeline_a.py`, `pipelines/pipeline_b.py`).
 - **IMU + PPG Modeling (Pipeline A):** 
   - Implemented the HIFD IMU+PPG models, Nano adapter, and PPG streaming stack (`imu/with_ppg/`, `sensors/ppg_stream.py`).
+  - Implemented binary IMU/PPG packets, shared runtime functions, and raw sensor-sample CSV logging.
+- **Audio USB Serial -> BLE**
+  - Converted microphone streaming from USB serial to BLE notifications, including the firmware audio packet format, IMA ADPCM encoding, and Python-side decoding.
+  - Modularized entire pipeline system for code reuse, especially with BLE sensor streams.
 - **Sensor Streaming & Wearable Firmware:** 
   - Built BLE/USB streaming interfaces (`sensors/imu_stream.py`, `sensors/audio_stream.py`) and Arduino Nano 33 BLE Sense Rev2 firmware (`wearable-node/wearable-node.ino`, `arduino/imu_ble.ino`).
 - **Controller & Reporting:** 
-  - Co-designed the `A–F` pipeline controller (`controller.py`) and fault-injection framework (`fault_injection.py`), and contributed to the final web report (`docs/`) and presentations (`docs/slides/`).
+  - Designed the `A–F` pipeline controller (`controller.py`) and fault-injection framework (`fault_injection.py`), and contributed to the final web report (`docs/`) and presentations (`docs/slides/`).
 
 ## Joint Efforts
 - System architecture design for tiered graceful degradation (`A -> B -> C -> E -> F -> D`).
